@@ -1309,7 +1309,18 @@ paths. The commit message says older SoCs are unaffected, but Orin's TF-A implem
 
 **Fix**: `kernel-patches/0001-soc-tegra-fuse-platform-from-hidrev-on-tf-a-socs.patch` reads the platform from HIDREV
 again on Tegra210/186/194/234 and keeps SMCCC for Tegra241 and later; chip ID and revision still come from SMCCC.
-Not submitted to linux-tegra; siderolabs/pkgs carries it in `kernel/build/patches/`.
+siderolabs/pkgs carries it in `kernel/build/patches/`.
+
+**Depends on the board firmware (2026-12-01)**: the wrong value comes from older TF-A firmware. With Jetson Linux
+r36.5 QSPI firmware (UEFI 36.5.0) both boards report `SMCCC: SOC_ID: ID = jep106:036b:0234 Revision = 0x00000401`,
+and an AGX Orin with UEFI 36.4.4 reports the same revision. After flashing both boards to r39.2.2 (UEFI
+39.2.2-gcid-48648412) the revision is `0x00000001`: the platform bits are 0 and the bug does not occur, even
+without the patch. r39.2.0 and r39.2.1 were not checked. Boards on JetPack 6 firmware still need the fix.
+
+**Related, cosmetic (Linux 7.4)**: 98442683d858 ("soc/tegra: fuse: Support revision B01") names every major
+revision above 1 `B01`. Orin's major revision is 4, both in HIDREV (`/sys/devices/soc0/major` on 6.18, which reads
+HIDREV) and in the SMCCC SoC ID (`0x0234`), so 7.4 shows `Silicon B01` instead of `Silicon A01`. This does not
+change `tegra_is_silicon()`.
 
 **Validation (2026-11-04 to 2026-11-25)**: Orin NX 16 GB on 7.3.0 and 7.3.1, AGX Orin 64 GB on 7.3.1, and an
 independent AGX Orin 64 GB on 7.3.4: `Silicon A01` and full GPU speed (see `docs/jetpack7.md`, "Linux 7.3").
