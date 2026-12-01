@@ -19,7 +19,7 @@ kernel faults, and the node cold-booted cleanly after a power loss. CUDA 13 *con
 | Machine config patch | `manifests/talos/machine-patch-r36.yaml` | `manifests/talos/machine-patch.yaml` |
 | Firmware extension | `nvidia-firmware-ext:v5` (r36 apt, component `t234`) | `nvidia-firmware-ext:r39-v2` (`scripts/build-r39-firmware.sh`) |
 | Userspace libraries | downloaded on the node (`t234` apt) | downloaded on the node (`som` apt, `manifests/gpu/cdi-setup.yaml`) |
-| Board firmware (QSPI) | JetPack 6 (also ran on r39.2.0) | JetPack 7 (r39.2.0) or JetPack 6 (r36.5); both tested on Orin NX and AGX Orin, see [Firmware and image combinations](#firmware-and-image-combinations) |
+| Board firmware (QSPI) | JetPack 6 (also ran on r39.2.0) | JetPack 7 (r39.2.2, earlier r39.2.0) or JetPack 6 (r36.5); all tested on Orin NX and AGX Orin, see [Firmware and image combinations](#firmware-and-image-combinations) |
 
 The kernel, the in-tree modules (`kernel-modules-clang`) and the base installer are shared by both lines. The r39
 build reuses them when they are already in the registry.
@@ -127,24 +127,59 @@ firmware extension.
 ## Flashing the board (JetPack 7 firmware)
 
 The device tree comes from the board's SPI flash, not from the Talos image, so the QSPI firmware has to be
-JetPack 7. For Seeed boards use their `Linux_for_Tegra` branch `r39.2.0` (board DTS and flash configs) on top of
-NVIDIA's r39.2.0 BSP, config `recomputer-orin-j401` for the standard J401. To write only the QSPI:
+JetPack 7. Both test boards run **Jetson Linux r39.2.2** (UEFI `39.2.2-gcid-48648412`) since 2026-12-01; r39.2.0
+was used before. Flash the newest release: older firmware is only worth keeping for backward-compatibility tests.
+
+The flash host needs an x86-64 Ubuntu 22.04/24.04 (it serves NFS to the board over USB), NVIDIA's BSP
+(`Jetson_Linux_r39.2.2_aarch64.tbz2`) and the sample rootfs (`Tegra_Linux_Sample-Root-Filesystem_r39.2.2_aarch64.tbz2`,
+needed for the initrd even when only the QSPI is written), then `sudo ./apply_binaries.sh`. To write only the QSPI:
 
 ```sh
 sudo ./tools/kernel_flash/l4t_initrd_flash.sh --qspi-only \
   -p "-c bootloader/generic/cfg/flash_t234_qspi.xml --no-systemimg" \
-  --showlogs --network usb0 recomputer-orin-j401 external
+  --showlogs --network usb0 <config> external
 ```
 
 Without `--qspi-only` the tool also generates and flashes GPT, ESP and rootfs images for the NVMe. Run it once
-with `--no-flash` first, check that `images/external` is not created and that `tegra234-carveouts.dtbo` is in the
-overlay list. The flash host needs an x86-64 Ubuntu 22.04/24.04 (it serves NFS to the board over USB).
+with `--no-flash` first (the board must be in recovery mode, the tool reads its board spec), check that
+`images/external` is not created, that all partitions in `images/internal/flash.idx` are on `3:0` (QSPI), that
+`bootloader/qspi_bootblob_ver.txt` shows the expected release and board ID, and that `tegra234-carveouts.dtbo` is in
+the overlay list. Then run the same command with `--flash-only`. The message `ERROR: failed to read rcm_state` in
+the dry run is harmless.
 
-**First boot after the flash: use a cold boot.** On a reComputer J401 with UEFI r39.2.0, the warm reboot that ends
+- **AGX Orin devkit:** NVIDIA's BSP as it is, config `jetson-agx-orin-devkit`.
+- **Seeed reComputer J401 (Orin NX):** Seeed has a `Linux_for_Tegra` branch `r39.2.0` but none for r39.2.2. Its
+  `recomputer-orin-j401.conf` is NVIDIA's `jetson-orin-nano-devkit-super` setup with three changes: the HDMI pinmux
+  and pad voltage files (`tegra234-mb1-bct-*-p3767-hdmi-a03.dtsi`, both in NVIDIA's BSP), the HDMI DCB overlay
+  `tegra234-dcb-p3767-0000-hdmi.dtbo`, and its own DTB `tegra234-j401-p3768-0000+p3767-0000-recomputer.dtb`.
+  Compiled, that DTB differs from NVIDIA's `tegra234-p3768-0000+p3767-0000-nv-super.dtb` only by two nodes: a
+  micro-USB `connector` under `padctl@3520000/ports/usb2-0` and a `key-suspend` entry in `gpio-keys`. For r39.2.2 I
+  copied Seeed's `recomputer-orin-j401.conf` into NVIDIA's r39.2.2 BSP and built the DTB from NVIDIA's r39.2.2
+  `nv-super.dtb` plus these two nodes (decompile with `dtc`, add the nodes with the `gpio@2200000` phandle of the new
+  DTB, compile again; the result differs from NVIDIA's DTB by the same 14 lines as Seeed's r39.2.0 DTB did). NVIDIA
+  changed that DTB in 81 lines between r39.2.0 and r39.2.2, so the old Seeed DTB should not be reused. Seeed's tree
+  also replaces five `bpmp_t234-*_prod.bin` blobs, `flash_l4t_t234_nvme.xml` and `l4t_initrd_flash_internal.sh`;
+  NVIDIA changed all of them again in r39.2.2, so I kept NVIDIA's versions. The conf also lists the camera overlay
+  `tegra234-p3767-camera-p3768-imx219-dual-seeed.dtbo`, which only exists as source; remove it from
+  `OVERLAY_DTB_FILE` (it only adds the IMX219 camera nodes).
+
+**Recovery mode.** On the J401, set the jumper on FC_REC and GND (not RST), connect the USB device port to the flash
+host and power on; it shows up as `0955:7323 APX`. The AGX devkit can be switched remotely through its debug USB
+port (Tegra On-Platform Operator, `0955:7045`) with `tools/board_automation/boardctl -t topo`. After
+`talosctl shutdown` the board is off, and `boardctl ... recovery` alone did not reach recovery mode. This order
+works: `power_off`, `recovery_down`, `power_on`, then `recovery_up`; the board shows up as `0955:7023 APX`.
+
+**First boot after the flash: use a cold boot on the J401.** With UEFI r39.2.0, the warm reboot that ends
 `l4t_initrd_flash.sh` came up without the NVMe: UEFI tried HTTP boot and dropped to the UEFI shell. After a full
 power cycle (recovery jumper and USB cable removed, then power off and on) the NVMe booted directly, with no boot
-entry set by hand. If the board lands in the UEFI shell after the flash, power-cycle it before looking at the boot
-entries.
+entry set by hand. With r39.2.2 I did the cold boot right away, and the NVMe booted directly. The AGX booted the
+NVMe after the warm reboot.
+
+**Check the Talos boot entry after the flash.** The UEFI variables live in the QSPI, so the flash deletes
+systemd-boot's `LoaderEntryDefault`. systemd-boot then starts the entry that sorts highest, which can be an older
+test image: on both boards it started a left-over `talos-v1.15.0-beta.0.efi` instead of `Talos-v1.14.7~N.efi`.
+`talosctl rollback` sets the default to the other entry and reboots; on UEFI 39.2.2 the value persisted. Check
+with `talosctl version` and `/sys/firmware/efi/efivars/LoaderEntryDefault-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f`.
 
 ## Firmware and image combinations
 
@@ -159,6 +194,7 @@ two runs each:
 | r39.2.0 | r36 | 12.6 | 145.2–145.5 | 37.7 | 25.3–25.4 | 7.1–7.2 |
 | r36.5 (UEFI 36.5.0) | r39 | 13.2 | 143.8–144.5 | 37.5–37.7 | 25.1–25.2 | 7.1–7.2 |
 | r39.2.0 | r39 | 13.2 | see note | | | |
+| r39.2.2 (UEFI 39.2.2) | r39 (`39.2.1-jp7-2`) | 13.2 | 144.4–144.6 | 37.6 | 25.6–25.7 | 7.2 |
 
 - In every combination, all modules load, `/dev/dri/renderD128`, `/dev/host1x-fence` and `/dev/nvmap` are
   present, and the node comes back on the GPU after `talosctl reboot`. There were no GPU faults in dmesg.
@@ -184,6 +220,11 @@ line's CDI manifest. Flashing the QSPI does not touch the NVMe, so the installed
 |---|---|---|---|---|
 | r36.5 (UEFI 36.5.0) | r39 | 13.2 | 64.6–65.9 | 16.5–16.6 |
 | r39.2.0 | r39 | 13.2 | 65.7–65.8 | not measured |
+| r39.2.2 (UEFI 39.2.2) | r39 (`39.2.1-jp7-2`) | 13.2 | 66.0 | 16.6 |
+
+The r39.2.2 rows (both boards, 2026-12-01) were measured with Ollama 0.20.5 after a warm-up request, 200 tokens,
+`temperature` 0, seed 42, `num_ctx` 8192 for the two big models. On r39.2.2 the Orin NX has a second DRM device
+(`/dev/dri/card0` and `card1`); `renderD128` is unchanged.
 
 The r39 image on r36.5 QSPI loads all 11 modules, survives `talosctl reboot`, and shows no GPU faults in dmesg.
 The r36 image on r36 QSPI gives 64.6 and 16.4 tok/s on this board (README), so the speed is the same. Earlier, the
@@ -210,6 +251,9 @@ tested on hardware with 7.3.1. The 7.3 ports and the test setup are on branch `t
 **Kernel fix needed.** Since 8b8ee2e56f95 (Linux 7.2) Orin is reported as pre-silicon and the GPU runs about 7x
 slower (`BUGS.md`, Bug 28). `kernel-patches/0001-soc-tegra-fuse-platform-from-hidrev-on-tf-a-socs.patch` fixes it;
 siderolabs/pkgs carries it as `kernel/build/patches/0020-soc-tegra-fuse-read-the-platform-from-HIDREV-on-TF-A.patch`.
+The bug comes from older board firmware: with r36.5 QSPI firmware the SMCCC SoC revision is `0x401`, with r39.2.2
+it is `0x1`, and the platform reads correctly even without the patch. The patch is still needed for boards on
+JetPack 6 firmware.
 
 **Source ports** (patches against `jetson_39.2.1`). The API changes they follow date from Linux 7.1 and 7.2; the
 patches were only built and tested on 7.3:
