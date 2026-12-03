@@ -96,7 +96,9 @@ download, 32 MB kept). Three things that are easy to miss:
 - `libcuda` `dlopen()`s `libnvcucompat.so` and `libnvcuextend.so` at `cuInit` (they are not in its `DT_NEEDED`
   list; both are in `nvidia-l4t-cuda`). Without `libnvcucompat.so`, `cuInit` returns 999 and nothing else is
   logged.
-- `libnvidia-ptxjitcompiler` is not in any L4T deb. `libcuda` loads it for every kernel that has no native code
+- `libnvidia-ptxjitcompiler` is not in the three debs above. (Correction, 2026-12-02: it is in the L4T deb
+  `nvidia-l4t-3d-core` as `libnvidia-ptxjitcompiler.so.595.113`, 143 MB download; see "NVIDIA device plugin in
+  Tegra CSV mode" below. The earlier note "not in any L4T deb" was wrong.) `libcuda` loads it for every kernel that has no native code
   for the GPU (sm_87), which includes the CUDA 13 build of Ollama and the PyTorch and vLLM wheels (they carry
   sm_80 code and PTX). Without it the first kernel aborts with `CUDA error: PTX JIT compiler library not
   found`, although GPU discovery succeeded and all layers were offloaded. The manifest installs it from
@@ -123,6 +125,64 @@ download, 32 MB kept). Three things that are easy to miss:
 `scripts/check-r39-userspace.sh` (workflow "Check r39 userspace", weekly and on changes) runs the manifest's own
 download script and verifies the checksums and the library closure; `scripts/build-r39-firmware.sh` builds the
 firmware extension.
+
+### NVIDIA device plugin in Tegra CSV mode (test 2026-12-02)
+
+Background: in siderolabs/extensions#1372 the maintainers asked whether the CSV approach of NVIDIA's own tools can
+be reused instead of a custom CDI writer and device plugin. Test on the AGX Orin 64 GB (Talos v1.14.7, r39.2.2 QSPI
+firmware, r39 libraries 39.2.1): **it works.**
+
+How JetPack 7 itself does it (read from the r39.2.2 sample rootfs):
+- `nvidia-l4t-init` ships `/etc/nvidia-container-runtime/host-files-for-container.d/devices.csv` (43 rows: 42
+  device nodes and one directory) and `drivers.csv` (319 rows: 276 `lib` and 43 `sym`, all L4T libraries incl. `libnvcucompat.so`, `libnvcuextend.so`,
+  `libnvidia-ptxjitcompiler.so.595.113`, `libnvidia-ml.so.1`). `libcuda` is not in it.
+- At boot `/etc/systemd/nv-load-gpu-libs.sh` picks the nvgpu or OpenRM variant, links
+  `/opt/nvidia/l4t-gpu-libs/<variant>/libcuda.so*`, writes `l4t.csv` with `libcuda.so.1.1` and
+  `libcuda_instrumentation.so`, and restarts `nvidia-cdi-refresh.service` (`nvidia-ctk` in CSV mode).
+- `libnvidia-ptxjitcompiler.so.595.113` and `libnvidia-rmapi-tegra.so.595.113` (needed by NVML) come from
+  `nvidia-l4t-3d-core`; `libnvidia-ml.so.1` from `nvidia-l4t-nvml`.
+- License: the `copyright` file of all six packages (`nvidia-l4t-core`, `-cuda`, `-cuda-nvgpu`, `-3d-core`, `-nvml`,
+  `-init`) is the same "NVIDIA Driver License Agreement" (section 1.1(d): redistribution for use with OSI-licensed
+  OS kernels, binaries unmodified, agreement given to each recipient). Single files can have their own `LICENSE.*`
+  file, which applies instead: `LICENSE.libnvidia-rmapi-tegra` (`nvidia-l4t-3d-core`) and `LICENSE.libnvidia-ml`
+  (`nvidia-l4t-nvml`) only contain a short `LicenseRef-NvidiaProprietary` notice. `libnvidia-ptxjitcompiler` has
+  none.
+
+Test setup (files in `~/.local/share/jetson-test/drafts/tegra-csv-test/`): a driver root
+`/var/lib/nvidia-tegra-csvroot` in the JetPack layout (`usr/lib/aarch64-linux-gnu/nvidia/`,
+`opt/nvidia/l4t-gpu-libs/nvgpu/`, the two CSV files from `nvidia-l4t-init` 39.2.2 and an `l4t.csv` like the one
+JetPack writes), and `nvcr.io/nvidia/k8s-device-plugin:v0.20.2` with:
+
+```
+--device-discovery-strategy=tegra --device-list-strategy=cdi-cri --device-id-strategy=index
+--driver-root=/var/lib/nvidia-tegra-csvroot --dev-root=/ --driver-root-ctr-path=/driver-root
+--cdi-disable-hooks=all
+```
+
+Result: the plugin writes `/var/run/cdi/k8s.device-plugin.nvidia.com-gpu.json` (device `0`, 28 device nodes, all
+library mounts, no hooks) and registers `nvidia.com/gpu`. A `python:3.12-slim` pod with `nvidia.com/gpu: 1`:
+`driver 13020, devices 1, Orin, cc 8.7`, and a PTX kernel (sm_80 PTX, JIT to sm_87, 100 launches) gives correct
+results with the L4T PTX JIT library.
+
+Pitfalls found on the way:
+- v0.20.2 only allows a CDI `--device-list-strategy` if it can `dlopen()` `libnvidia-ml.so.1` ("CDI
+  --device-list-strategy options are only supported on NVML-based systems"). It searches only
+  `usr/lib/aarch64-linux-gnu` etc. under the driver root, not the `nvidia/` subdirectory, so the test set
+  `LD_LIBRARY_PATH=/driver-root/usr/lib/aarch64-linux-gnu/nvidia` in the plugin container (on JetPack the NVIDIA
+  runtime injects the libraries). NVML needs `libnvidia-rmapi-tegra.so.595.113`.
+- With the default `--device-id-strategy=uuid` the CDI spec fails: "failed to get device name: no names defined"
+  (the pure CSV device has no UUID). `index` names it `0`.
+- Renaming the resource in the config file is ignored ("Customizing the 'resources' field is not yet
+  supported"), so the plugin always registers `nvidia.com/gpu`. With my own plugin also registered, the kubelet
+  mixed both device lists and allocation failed ("not enough available devices"); only one plugin per node.
+- `nvidia-cdi-hook` (from `nvidia-container-toolkit-base`) is dynamically linked against glibc and cannot run on
+  the Talos host, so the test disabled all hooks. Without the create-symlinks and update-ldcache hooks, the test
+  put regular files under the SONAMEs (`libcuda.so.1`, `libnvidia-ptxjitcompiler.so.1`) and set
+  `LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu/nvidia:/opt/nvidia/l4t-gpu-libs/nvgpu` in the test pod. On Talos
+  the hooks would need the glibc that the `nvidia-container-toolkit` extensions ship.
+
+Side finding: `libnvidia-ptxjitcompiler.so.595.71.05` from `cuda-compat-13-2` (what `cdi-setup.yaml` installs) and
+`.so.595.113` from `nvidia-l4t-3d-core` have the same size (32,367,296 bytes) but different SHA-256 sums.
 
 ## Flashing the board (JetPack 7 firmware)
 
@@ -253,7 +313,8 @@ slower (`BUGS.md`, Bug 28). `kernel-patches/0001-soc-tegra-fuse-platform-from-hi
 siderolabs/pkgs carries it as `kernel/build/patches/0020-soc-tegra-fuse-read-the-platform-from-HIDREV-on-TF-A.patch`.
 The bug comes from older board firmware: with r36.5 QSPI firmware the SMCCC SoC revision is `0x401`, with r39.2.2
 it is `0x1`, and the platform reads correctly even without the patch. The patch is still needed for boards on
-JetPack 6 firmware.
+JetPack 6 firmware. NVIDIA confirmed this in the forum (topic 390767, 2026-12-02): in r36.5
+`plat_get_soc_revision()` returns `(major << 8) | minor`, on T234 and newer r39 returns only the minor.
 
 **Source ports** (patches against `jetson_39.2.1`). The API changes they follow date from Linux 7.1 and 7.2; the
 patches were only built and tested on 7.3:

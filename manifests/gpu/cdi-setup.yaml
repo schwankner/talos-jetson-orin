@@ -59,7 +59,8 @@ data:
     nvidia-l4t-cuda:a8f65b17c3dc9cae34d77e3a3481b809a49443d83241d85d5fea36525af6ab51"
     # PTX JIT compiler: libcuda loads it for every kernel that has no native code for the GPU
     # (sm_87), which includes the CUDA 13 builds of Ollama and the PyTorch/vLLM wheels. It is not
-    # in the L4T debs; the "common" component's CUDA compat package carries it. Only this one
+    # in the three L4T debs above (it is in nvidia-l4t-3d-core, a 143 MB download); the "common"
+    # component's CUDA compat package carries it too. Only this one
     # file is used, never that package's libcuda. 595.71.05 is the newest 595.x in the repo; the
     # JetPack 7.2 driver is 595.78 and the difference caused no problem (tested on Orin NX 16 GB).
     PTX_BASE="${PTX_BASE:-https://repo.download.nvidia.com/jetson/common}"
