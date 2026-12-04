@@ -220,6 +220,56 @@ isolation between the pods.
 Not tested: a full node reboot with the time-slicing config, and more than two replicas. Test files:
 `cudashare.py`, `sharepods.yaml` and `plugin-ts.yaml` in `~/.local/share/jetson-test/drafts/tegra-csv-test/`.
 
+### NVIDIA's CDI hooks on Talos (quick test 2026-12-04)
+
+The tests above disabled all CDI hooks, so every GPU pod needed `LD_LIBRARY_PATH`. On JetPack the hooks do this
+job: `create-symlinks` makes the SONAME links and `update-ldcache` adds the NVIDIA folders to the ld cache of the
+container. The question was whether the hooks work on Talos when they get a glibc.
+
+Setup on the AGX Orin, without a reboot and without a new image:
+
+- `nvidia-cdi-hook` 1.19.1 from `nvidia-container-toolkit-base`, with glibc 2.41 (Debian trixie) next to it in
+  `/var/lib/nvidia-hook`. `patchelf` points the binary at that glibc. The order matters for this Go binary:
+  `--set-rpath` first, then `--set-interpreter`. Both in one call, or the other way round, gives a binary that
+  crashes with a segmentation fault.
+- Plugin flags as in the time-slicing test, but without `--cdi-disable-hooks=all` and with
+  `--nvidia-cdi-hook-path=/var/lib/nvidia-hook/nvidia-cdi-hook`.
+- Driver root with real symlinks for `libcuda.so.1` and `libnvidia-ptxjitcompiler.so.1`, as `sym` rows in the CSV
+  files. No regular files under the SONAMEs any more.
+- Test pods without `LD_LIBRARY_PATH`.
+
+The CDI spec of the plugin then has four hooks: two `create-symlinks`, `enable-cuda-compat` and `update-ldcache`.
+The first three ran on Talos without changes. `update-ldcache` failed:
+
+```
+error mounting host ldconfig: error reading host ldconfig: stat /sbin/ldconfig: no such file or directory
+```
+
+Since toolkit 1.18 the hook mounts the `ldconfig` of the **host** into the container and runs it there. The default path is
+`/sbin/ldconfig`. The hook has an `--ldconfig-path` option, but the device plugin v0.20.2 has no flag for it (the
+vendored `nvcdi.WithLdconfigPath` is not wired up). For the test I put the static `ldconfig` of glibc 2.41 in
+`/var/lib/nvidia-hook` and added `--ldconfig-path /var/lib/nvidia-hook/ldconfig` to the generated spec by hand.
+
+Result: **it works.** Three pods with `nvidia.com/gpu: 1` and 2 time-slicing replicas, no `LD_LIBRARY_PATH`:
+
+| Pod | Start (UTC) | End (UTC) | Kernel launches | Results |
+|---|---|---|---|---|
+| hook-a | 11:08:44 | 11:09:14 | 143,200 | OK |
+| hook-b | 11:08:44 | 11:09:14 | 143,200 | OK |
+| hook-c | 11:09:16 | 11:09:46 | 304,100 | OK |
+
+In the pods, `ldconfig -p` lists `libcuda.so.1`, `libnvidia-ptxjitcompiler.so.1`, `libnvidia-ml.so.1` and
+`libnvidia-rmapi-tegra.so.595.113`. The SONAME links were made by the hook, and the PTX JIT works through them.
+
+What a clean setup needs instead of the test hacks:
+
+1. glibc on the host. The siderolabs `glibc` extension (`misc/glibc`, arm64, Talos >= 1.9) provides it, with
+   `ldconfig` at `/usr/local/sbin/ldconfig` and `/usr/bin/ldconfig`, not at `/sbin/ldconfig`.
+2. The `nvidia-cdi-hook` binary on the host.
+3. A way to give the device plugin the `ldconfig` path, or `ldconfig` at `/sbin/ldconfig`.
+
+Test files: `~/.local/share/jetson-test/drafts/tegra-hook-test/`.
+
 ## Flashing the board (JetPack 7 firmware)
 
 The device tree comes from the board's SPI flash, not from the Talos image, so the QSPI firmware has to be
