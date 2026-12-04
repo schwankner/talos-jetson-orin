@@ -131,6 +131,9 @@ jobs:
           # on the default search path.
           FW_KARG=""
           [ "${JETPACK}" = r36 ] && FW_KARG="- firmware_class.path=/usr/lib/firmware"
+          # r39 only: siderolabs glibc for NVIDIA's CDI hooks (GLIBC_IMAGE from common.sh).
+          GLIBC_EXT=""
+          [ "${JETPACK}" = r39 ] && GLIBC_EXT="- imageRef: ${GLIBC_IMAGE}"
           PROFILE=$(cat <<EOF
           arch: arm64
           platform: metal
@@ -155,6 +158,7 @@ jobs:
                 forceInsecure: false
               - imageRef: ghcr.io/${{ github.repository_owner }}/nvidia-firmware-ext:${FIRMWARE_EXT_TAG}
                 forceInsecure: false
+              ${GLIBC_EXT}
           customization:
             extraKernelArgs:
               # Serial console for UART debug.
