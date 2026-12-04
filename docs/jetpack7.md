@@ -217,8 +217,22 @@ started when the first two ended. Running alone, share-c got about as many launc
 share-b together (427,300), so time-slicing splits the GPU without a big loss. There is no memory or compute
 isolation between the pods.
 
-Not tested: a full node reboot with the time-slicing config, and more than two replicas. Test files:
-`cudashare.py`, `sharepods.yaml` and `plugin-ts.yaml` in `~/.local/share/jetson-test/drafts/tegra-csv-test/`.
+Not tested: a full node reboot with the time-slicing config. Test files: `cudashare.py`, `sharepods.yaml`
+and `plugin-ts.yaml` in `~/.local/share/jetson-test/drafts/tegra-csv-test/`.
+
+Four replicas (test 2026-12-04, evening, with the final manifests of the next sections, `replicas: 4` in the
+ConfigMap of `device-plugin.yaml`): the node showed `nvidia.com/gpu: 4`. Ollama held one replica (model
+loaded, idle). Four test pods, 45 s each, no `LD_LIBRARY_PATH`:
+
+| Pod | Start (UTC) | End (UTC) | Kernel launches | Results |
+|---|---|---|---|---|
+| share-a | 21:07:19 | 21:08:04 | 142,100 | OK |
+| share-b | 21:07:19 | 21:08:04 | 142,000 | OK |
+| share-c | 21:07:19 | 21:08:04 | 142,000 | OK |
+| share-d | 21:08:07 | 21:08:52 | 455,500 | OK |
+
+Three pods ran at the same time next to Ollama; share-d waited for a free replica. The three together got
+426,100 launches, about as many as share-d alone. The GPU is split evenly between the pods.
 
 ### NVIDIA's CDI hooks on Talos (quick test 2026-12-04)
 
