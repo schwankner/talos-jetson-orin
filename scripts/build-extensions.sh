@@ -8,7 +8,7 @@
 # Key invariant (enforced by CONFIG_MODULE_SIG_KEY="certs/talos_signing_key.pem"):
 #   keys/signing_key.pem  → single source of truth for the signing key
 #   setup-keys.sh         → copies it as talos_signing_key.pem to kernel/build/certs/
-#                           and as signing_key.pem to nvidia-tegra-nvgpu/
+#                           and as signing_key.pem to nvidia-tegra-nvgpu-r39/
 #   kernel-build          → embeds talos_signing_key.pem (make never auto-regenerates it)
 #   nvidia-tegra-nvgpu    → signs all .ko with signing_key.pem from /pkg/
 #   custom-installer      → installer-base + the vmlinuz from this exact kernel-build
@@ -34,23 +34,6 @@ check_docker
 check_registry
 
 KERNEL_ONLY="${KERNEL_ONLY:-0}"
-
-# The kernel, the in-tree modules (kernel-modules-clang) and the base installer are the same for
-# both JetPack lines: they depend on the Talos version and the kernel config, not on the nvgpu
-# package. A JetPack r39 build therefore reuses the two shared images when both are already in
-# the registry instead of overwriting tags the r36 flow consumes. REBUILD_SHARED=1 forces a
-# rebuild; r36 always rebuilds (unchanged behaviour).
-registry_has() { docker manifest inspect "$1" >/dev/null 2>&1; }
-REUSE_SHARED=0
-if [[ "${JETPACK}" == "r39" && "${REBUILD_SHARED:-0}" != "1" && "${KERNEL_ONLY}" != "1" ]]; then
-  if registry_has "${REGISTRY_DOCKER}/custom-installer:${TALOS_VERSION}-${KERNEL_VERSION}" \
-     && registry_has "${REGISTRY_DOCKER}/kernel-modules-clang:${KERNEL_MODULES_VERSION}-${KERNEL_VERSION}-talos"; then
-    REUSE_SHARED=1
-    info "Shared images (custom-installer base, kernel-modules-clang) already in the registry: reusing them."
-  else
-    info "Shared images not both in the registry yet: building and pushing them."
-  fi
-fi
 
 info "=== ${NVGPU_PKG} ${NVGPU_VERSION} build (JetPack ${JETPACK}) ==="
 info "    Talos ${TALOS_VERSION}, kernel ${KERNEL_VERSION}"
@@ -113,8 +96,7 @@ if [[ -n "${CACHE_REGISTRY}" ]]; then
   # Kernel cache (mode=max): populated by the nvgpu build via --cache-to so all
   # intermediate kernel layers are available as cache hits for subsequent builds.
   # SKIP_KERNEL_CACHE_EXPORT=1 leaves this empty: the mode=max export of every kernel layer
-  # (several GB) coincided with a CI runner losing contact once, so the r39 workflow does
-  # not export it.
+  # is several GB (a CI runner lost contact once during it).
   if [[ "${SKIP_KERNEL_CACHE_EXPORT:-0}" != "1" ]]; then
     CACHE_TO_KERNEL=(
       "--cache-to" "type=registry,ref=${CACHE_REGISTRY}:${CACHE_TAG_KERNEL},mode=max"
@@ -163,9 +145,6 @@ fi
 # during kernel-build) into an OCI extension. Reuses the cached kernel-build
 # layers populated by Step 2 above, so this should take only a few minutes.
 # Run unconditionally — even in KERNEL_ONLY mode the modules change with the kernel.
-if [[ "${REUSE_SHARED}" == "1" ]]; then
-info "Step 3: Skipped (reusing kernel-modules-clang from the registry)"
-else
 info "Step 3: Building kernel-modules-clang ${KERNEL_MODULES_VERSION} (in-tree Clang modules)..."
 info "    Log: ${BUILD_LOG}"
 mkdir -p "${KERNEL_MODULES_OUT_DIR}"
@@ -184,7 +163,6 @@ docker buildx build \
   || error "kernel-modules-clang: no modules directory found in build output!"
 KM_COUNT=$(find "${KERNEL_MODULES_OUT_DIR}/rootfs/usr/lib/modules" -name "*.ko" | wc -l)
 info "    kernel-modules-clang: ${KM_COUNT} modules packaged"
-fi
 
 # ── Step 4: Extract vmlinuz + signing key from nvgpu build output ─────────────
 # vmlinuz.efi and the signing key are now exported by the nvgpu build itself
@@ -225,9 +203,6 @@ info "    Key verified: kernel serial ${KERNEL_KEY_SERIAL} matches keys/signing_
 # from this image to build custom-imager. The imager's `installer` output re-adds
 # the kernel from its own input (custom-imager's /usr/install/arm64/vmlinuz), so
 # the final installer always carries the same signed kernel as the nvgpu modules.
-if [[ "${REUSE_SHARED}" == "1" ]]; then
-info "Step 5: Skipped (reusing the custom-installer base image from the registry)"
-else
 info "Step 5: Rebuilding custom-installer (installer-base + new vmlinuz)..."
 INSTALLER_BUILD_DIR=$(mktemp -d)
 trap 'rm -rf "${INSTALLER_BUILD_DIR:-}"' EXIT
@@ -243,16 +218,11 @@ docker buildx build \
   "${INSTALLER_BUILD_DIR}/"
 
 info "    custom-installer pushed: ${REGISTRY_DOCKER}/custom-installer:${TALOS_VERSION}-${KERNEL_VERSION}"
-fi
 
 # ── Step 6: Package nvgpu as OCI extension (skip in KERNEL_ONLY mode) ──────────
 if [[ "${KERNEL_ONLY}" != "1" ]]; then
   info "Step 5: Packaging nvidia-tegra-nvgpu:${NVGPU_VERSION}-${KERNEL_VERSION}-talos..."
-  if [[ "${JETPACK}" == "r39" ]]; then
-    NVGPU_DESCRIPTION="NVIDIA nvgpu GPU driver for Jetson Orin, JetPack 7.2 / r39.2.1 sources (Clang build)"
-  else
-    NVGPU_DESCRIPTION="NVIDIA nvgpu GPU driver for Jetson Orin NX (OE4T patches-r36.5, Clang build)"
-  fi
+  NVGPU_DESCRIPTION="NVIDIA nvgpu GPU driver for Jetson Orin, JetPack 7.2 / r39.2.1 sources (Clang build)"
   EXT_BUILD_DIR=$(mktemp -d)
   trap 'rm -rf "${INSTALLER_BUILD_DIR:-}" "${EXT_BUILD_DIR:-}"' EXIT
 
@@ -288,9 +258,6 @@ else
 fi
 
 # ── Step 6: Package kernel-modules-clang as OCI extension ─────────────────────
-if [[ "${REUSE_SHARED}" == "1" ]]; then
-info "Step 6: Skipped (reusing kernel-modules-clang from the registry)"
-else
 info "Step 6: Packaging kernel-modules-clang:${KERNEL_MODULES_VERSION}-${KERNEL_VERSION}-talos..."
 KM_BUILD_DIR=$(mktemp -d)
 trap 'rm -rf "${INSTALLER_BUILD_DIR:-}" "${EXT_BUILD_DIR:-}" "${KM_BUILD_DIR:-}"' EXIT
@@ -322,7 +289,6 @@ docker buildx build \
   "${KM_BUILD_DIR}/"
 
 info "    kernel-modules-clang pushed: ${REGISTRY_DOCKER}/kernel-modules-clang:${KERNEL_MODULES_VERSION}-${KERNEL_VERSION}-talos"
-fi
 
 # ── Done ────────────────────────────────────────────────────────────────────────
 info ""

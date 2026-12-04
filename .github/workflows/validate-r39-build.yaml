@@ -2,7 +2,7 @@ name: Validate r39 build
 
 # Builds the JetPack 7 (r39.2.1) nvgpu package, nvidia-tegra-nvgpu-r39/, against the Talos
 # kernel and checks the result. Build-only: nothing is pushed except BuildKit cache layers,
-# and the r36.5 package and the release workflows are not touched.
+# and the release workflows are not touched.
 #
 # What this validates (see docs/jetpack7.md):
 #   - the r39.2.1 tarballs from NVIDIA's gitlab resolve and match their checksums
@@ -162,7 +162,7 @@ jobs:
           cp -r "${GITHUB_WORKSPACE}/nvidia-tegra-nvgpu-r39/." /tmp/talos-pkgs/nvidia-tegra-nvgpu-r39/
           echo "✓ nvidia-tegra-nvgpu-r39/ injected: $(find nvidia-tegra-nvgpu-r39/patches -name '*.patch' | wc -l) patches"
 
-          # Same signing-key wiring as scripts/setup-keys.sh, which only knows the r36 package dir:
+          # Same signing-key wiring as scripts/setup-keys.sh:
           #   - the kernel embeds talos_signing_key.pem (key + cert)
           #   - the package signs its modules with signing_key.{pem,x509} from /pkg/
           CERTS=/tmp/talos-pkgs/kernel/build/certs

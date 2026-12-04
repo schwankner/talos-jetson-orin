@@ -21,7 +21,7 @@
 # After running this script the keys are copied to the places BuildKit expects:
 #   1. talos-pkgs/kernel/build/certs/talos_signing_key.{pem,x509}
 #      → CONFIG_MODULE_SIG_KEY="certs/talos_signing_key.pem" embeds it in kernel
-#   2. talos-pkgs/<nvgpu package>/signing_key.{pem,x509}  (nvidia-tegra-nvgpu, or nvidia-tegra-nvgpu-r39 with JETPACK=r39)
+#   2. talos-pkgs/<nvgpu package>/signing_key.{pem,x509}  (nvidia-tegra-nvgpu-r39)
 #      → nvgpu pkg.yaml signs modules with it
 #
 # Usage:

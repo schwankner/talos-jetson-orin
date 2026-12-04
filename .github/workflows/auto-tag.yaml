@@ -16,7 +16,7 @@ on:
     branches: [main]
     paths:
       - scripts/common.sh
-      - nvidia-tegra-nvgpu/pkg.yaml
+      - nvidia-tegra-nvgpu-r39/pkg.yaml
 
 permissions:
   contents: write

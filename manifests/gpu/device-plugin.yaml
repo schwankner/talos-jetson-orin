@@ -1,5 +1,5 @@
 ---
-# nvidia-device-plugin (JetPack r39 / JetPack 7.2, default line) — NVIDIA's k8s-device-plugin
+# nvidia-device-plugin (JetPack r39 / JetPack 7.2) — NVIDIA's k8s-device-plugin
 #
 # NVIDIA's own device plugin in Tegra CSV mode registers nvidia.com/gpu (the Orin iGPU):
 #   - It reads NVIDIA's CSV files (devices.csv, drivers.csv, l4t.csv) from the driver root that
@@ -22,7 +22,6 @@
 # the pods (NVIDIA time-slicing). Tested on the AGX Orin with 2 and 4 replicas (docs/jetpack7.md).
 #
 # Apply together with cdi-setup.yaml and container-toolkit.yaml (see cdi-setup.yaml).
-# The r36 line uses the custom plugin instead: device-plugin-r36.yaml.
 ---
 apiVersion: v1
 kind: ConfigMap
