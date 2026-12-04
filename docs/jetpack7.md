@@ -261,7 +261,8 @@ Result: **it works.** Three pods with `nvidia.com/gpu: 1` and 2 time-slicing rep
 In the pods, `ldconfig -p` lists `libcuda.so.1`, `libnvidia-ptxjitcompiler.so.1`, `libnvidia-ml.so.1` and
 `libnvidia-rmapi-tegra.so.595.113`. The SONAME links were made by the hook, and the PTX JIT works through them.
 
-What a clean setup needs instead of the test hacks (checked against the sources, not yet on hardware):
+What a clean setup needs instead of the test hacks (first checked against the sources, then tested on hardware,
+see the next section):
 
 1. **glibc on the host:** the siderolabs `glibc` extension (`misc/glibc`, arm64, Talos >= 1.9). It installs
    glibc under `/usr/local` and links `/usr/lib/ld-linux-aarch64.so.1` and `/usr/bin/ldconfig`. On Talos `/lib`
@@ -280,9 +281,70 @@ What a clean setup needs instead of the test hacks (checked against the sources,
 Side effect seen in the test: with `--driver-root-ctr-path=/driver-root` the spec has a second
 `create-symlinks` hook that makes the same links under `/driver-root` inside the container. It did no harm.
 
-Still to test on hardware: an image with the `glibc` extension, and the toolkit container v1.20.x on a Jetson.
-
 Test files: `~/.local/share/jetson-test/drafts/tegra-hook-test/`.
+
+### The clean path on hardware: glibc extension + toolkit container (test 2026-12-04)
+
+This test uses only NVIDIA's and siderolabs' parts for the hooks. No `patchelf`, no own glibc, no edits in the
+generated CDI spec.
+
+Image: I built an installer for the AGX Orin with the imager. It has the same extensions as before
+(`kernel-modules-clang` 1.3.0, `nvidia-tegra-nvgpu` 39.2.1-jp7-2, `nvidia-firmware-ext` r39-v2) plus
+`ghcr.io/siderolabs/glibc:2.44`. That is the glibc version siderolabs lists for Talos v1.14.7. The digest pinned
+in the v1.14.7 `image-digests` is gone from ghcr, so I used the tag. After the upgrade:
+
+- `/usr/bin/ldconfig` -> `/usr/local/sbin/ldconfig`
+- `/usr/lib/ld-linux-aarch64.so.1` -> `/usr/local/lib/ld-linux-aarch64.so.1`
+- `/etc/ld.so.conf` contains `/usr/local/lib`
+- GPU and Ollama work as before (CUDA, compute 8.7, 61.1 GiB). The `glibc` extension changes nothing for them.
+
+Toolkit: `nvcr.io/nvidia/k8s/container-toolkit:v1.20.2` as a DaemonSet, only as installer:
+
+```yaml
+env:
+- {name: NO_RUNTIME_CONFIG, value: "true"}        # do not touch the containerd config
+- {name: TOOLKIT_INSTALL_DIR, value: /var/lib/nvidia}
+- {name: NVIDIA_CONTAINER_RUNTIME_RUNTIMES, value: runc}
+```
+
+It installs to `/var/lib/nvidia/toolkit`. `nvidia-cdi-hook` there is the real binary (ELF, interpreter
+`/lib/ld-linux-aarch64.so.1`), no shell wrapper. The other tools (`nvidia-ctk`, `nvidia-container-runtime`, ...)
+still have `#! /bin/sh` wrappers, but the device plugin only needs the hook.
+
+Device plugin: as in the quick test, but with `--nvidia-cdi-hook-path=/var/lib/nvidia/toolkit/nvidia-cdi-hook`.
+The generated spec has the same four hooks, and `update-ldcache` has no `--ldconfig-path`. It finds
+`/sbin/ldconfig` from the `glibc` extension.
+
+Result: **it works.** Three pods with `nvidia.com/gpu: 1` and 2 time-slicing replicas, no `LD_LIBRARY_PATH`:
+
+| Pod | Start (UTC) | End (UTC) | Kernel launches | Results |
+|---|---|---|---|---|
+| hook-a | 13:13:58 | 13:14:28 | 142,400 | OK |
+| hook-b | 13:13:58 | 13:14:28 | 142,400 | OK |
+| hook-c | 13:14:31 | 13:15:01 | 304,700 | OK |
+
+`ldconfig -p` in the pods shows the same libraries as in the quick test.
+
+So NVIDIA's device plugin with time-slicing runs on Talos with these parts:
+
+- siderolabs `glibc` extension (in the image)
+- NVIDIA toolkit container >= v1.20.0 (installs the hook)
+- NVIDIA device plugin v0.20.2 in Tegra CSV mode
+
+Own parts that are still needed: the L4T libraries on the host and the CSV driver root
+(`/var/lib/nvidia-tegra-csvroot`).
+
+Not tested yet: a reboot with this setup, and more than 2 replicas.
+
+Notes:
+
+- `talosctl upgrade --image <repo>:<tag>@sha256:...` pulls the image but then fails with
+  `installer image ... not found in containerd store`. The tag alone works.
+- In the imager, my podman credentials for ghcr caused `BLOB_UNKNOWN` for the public base installer. Without
+  credentials the private `kernel-modules-clang` extension was not found. I passed that extension as a local
+  `tarballPath` (a flattened `podman export`) and ran the imager without credentials.
+
+Test files: `~/.local/share/jetson-test/drafts/tegra-toolkit-test/`.
 
 ## Flashing the board (JetPack 7 firmware)
 
