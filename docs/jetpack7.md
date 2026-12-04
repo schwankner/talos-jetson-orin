@@ -337,7 +337,7 @@ So NVIDIA's device plugin with time-slicing runs on Talos with these parts:
 Own parts that are still needed: the L4T libraries on the host and the CSV driver root
 (`/var/lib/nvidia-tegra-csvroot`).
 
-Not tested yet: a reboot with this setup, and more than 2 replicas.
+Not tested yet: more than 2 replicas. The reboot is tested in the next section.
 
 Notes:
 
@@ -348,6 +348,65 @@ Notes:
   `tarballPath` (a flattened `podman export`) and ran the imager without credentials.
 
 Test files: `~/.local/share/jetson-test/drafts/tegra-toolkit-test/`.
+
+### NVIDIA's device plugin as the default (test 2026-12-04)
+
+The r39 line now uses NVIDIA's tools for the GPU in Kubernetes. The own device plugin and the own CDI spec
+are gone from this line. They stay for r36 (`device-plugin-r36.yaml`, `cdi-setup-r36.yaml`).
+
+- `manifests/gpu/cdi-setup.yaml` builds the driver root `/var/lib/nvidia-tegra-csvroot` in the JetPack layout.
+  It unpacks six debs of Jetson Linux 39.2.1 from NVIDIA's apt repository (version and SHA-256 pinned):
+  `nvidia-l4t-core`, `-cuda`, `-cuda-nvgpu`, `-3d-core`, `-nvml` and `-init`. From `-init` it only takes
+  NVIDIA's CSV files (`devices.csv`, `drivers.csv`) and NVIDIA's script `nv-load-gpu-libs.sh`. That script
+  writes `l4t.csv` with the `libcuda` of the nvgpu variant, as it does at boot on JetPack. It writes to fixed
+  paths, so the init container bind-mounts the new root's `/opt/nvidia` and CSV directory there while it runs.
+  There is no own library list any more. The root is about 540 MB on disk (190 MB download), built once per
+  version.
+- `manifests/gpu/container-toolkit.yaml`: NVIDIA's toolkit v1.20.2, only as installer of `nvidia-cdi-hook`.
+- `manifests/gpu/device-plugin.yaml`: NVIDIA's device plugin v0.20.2 in Tegra CSV mode, with a ConfigMap.
+  By default the GPU is handed out once. Time-slicing is one commented block in the ConfigMap.
+- Workloads only request `nvidia.com/gpu: 1`. The `cdi.k8s.io` annotations are gone.
+
+The CSV files list some files that the six debs do not contain (GStreamer, MPS, Vulkan SC, V4L2 plugins, some
+unversioned symlinks). The plugin logs a warning for each and skips them. It also warns that
+`/etc/nv_tegra_release` is missing: it looks for this file on the host, not in the driver root, and Talos has
+none. CUDA, NVML, Ollama and the PTX JIT do not need it.
+
+Test on the AGX Orin (Talos v1.14.7, image with `glibc` 2.44), applied with `kubectl apply` over the old setup:
+
+- The old spec `/var/run/cdi/nvidia-jetson.yaml` and the old `/var/lib/nvidia-tegra-libs` were removed by the
+  new `cdi-setup`.
+- The plugin wrote `/var/run/cdi/k8s.device-plugin.nvidia.com-gpu.json` (device `0`, 28 device nodes,
+  52 mounts, hooks `create-symlinks`, `enable-cuda-compat`, `update-ldcache`) and registered `nvidia.com/gpu: 1`.
+- Ollama 0.20.5 found the GPU (`library=CUDA compute=8.7 driver=13.2`). In the pod, `ldconfig -p` lists
+  `libcuda.so.1` from `/opt/nvidia/l4t-gpu-libs/nvgpu` and `libnvidia-ml.so.1`. No own `LD_LIBRARY_PATH`.
+
+Ollama throughput (256 tokens, temperature 0, mean of 3 runs after a warm-up):
+
+| Model | Own plugin (before) | NVIDIA's plugin | After reboot |
+|---|---|---|---|
+| qwen3:4b | 37.4 tok/s | 37.4 tok/s | 37.5 tok/s |
+| qwen3.6:35b | 25.1 tok/s | 25.0 tok/s | 25.1 tok/s |
+
+Reboot: the node came back schedulable with `nvidia.com/gpu: 1`. The `cdi-setup` init container skipped the
+build (`already present`), the plugin registered one second after its container started. The first Ollama
+pods after the reboot still fail with `UnexpectedAdmissionError`: the kubelet admits them before any node pod
+runs (the failed pods were created 15:39:02 to 15:39:17, the GPU pods started 15:39:26 to 15:39:31). This is
+the known race after a reboot. The ReplicaSet creates new pods until one is admitted; here that took about
+30 s and left 23 failed pods behind (with the own plugin it was usually one). Ollama then ran normally.
+
+Two things I hit on the way that are not caused by the plugin:
+
+- The `pull-model` init container of `ollama-agx.yaml` failed: the Ollama registry now asks for a newer Ollama
+  to pull `qwen3.6:35b` (`412 ... requires a newer version of Ollama`). The model was already on the volume, so a
+  failed pull is no longer fatal when `ollama show` finds the model.
+- vLLM was not tested: there is no complete model on the AGX. `/var/lib/vllm-agx/hf` has 93 GB, but these are
+  Xet chunk caches; the snapshot links to the `.safetensors` files point to nothing.
+
+`scripts/check-r39-userspace.sh` (CI) now runs the same init script in a privileged container of the same
+image and checks the CSV files, `l4t.csv`, `libcuda` and the closure of the libraries CUDA and NVML load.
+On macOS with podman, unpacking `nvidia-l4t-3d-core` into a bind-mounted host folder fails (absolute symlinks,
+`Permission denied`); in a folder inside the container it works.
 
 ## Flashing the board (JetPack 7 firmware)
 

@@ -1,0 +1,78 @@
+---
+# jetson-device-plugin (JetPack r36 line only) — exposes nvidia.com/gpu as a Kubernetes extended resource
+#
+# The r39 line (default) uses NVIDIA's own k8s-device-plugin instead: manifests/gpu/device-plugin.yaml.
+# This custom plugin stays for the r36 line, together with manifests/gpu/cdi-setup-r36.yaml.
+#
+# Custom CDI-native device plugin for Jetson Orin (nvgpu 5.x, NVHOST=n).
+# Source: plugins/jetson-device-plugin/main.go
+#
+# Device injection strategy (CDI, two-layer):
+#   1. Kubernetes resource: requests nvidia.com/gpu: 1 → kubelet calls Allocate()
+#   2. AllocateResponse returns CDIDevices: [{Name: "nvidia.com/gpu=0"}]
+#   3. kubelet passes CDI device ID to containerd via CRI CDIDevices field
+#   4. containerd reads /var/run/cdi/nvidia-jetson.yaml (written by cdi-setup-r36.yaml)
+#      and injects all nvgpu + nvhost device nodes, JetPack r36.5 lib bind-mount,
+#      and LD_LIBRARY_PATH automatically — no hostPath mounts needed.
+#
+# Why custom plugin and not squat/generic-device-plugin:
+#   squat/generic-device-plugin does not support CDIDevices in AllocateResponse.
+#   containerd 2.x requires CDI devices via CRI CDIDevices field (pod annotations
+#   are NOT processed in containerd 2.x). A custom plugin is the minimal solution.
+#
+# Prerequisites:
+#   - nvidia-cdi-setup DaemonSet Running (CDI spec at /var/run/cdi/nvidia-jetson.yaml)
+#   - containerd with CDI enabled (machine-patch-cdi.yaml applied)
+#   - DevicePluginCDIDevices feature gate: GA in K8s 1.35 (enabled by default)
+#
+# Apply:
+#   kubectl apply -f manifests/gpu/cdi-setup-r36.yaml -f manifests/gpu/device-plugin-r36.yaml
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: nvidia-device-plugin
+  namespace: nvidia-system
+  labels:
+    app: nvidia-device-plugin
+spec:
+  selector:
+    matchLabels:
+      app: nvidia-device-plugin
+  updateStrategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app: nvidia-device-plugin
+    spec:
+      # Boot ordering: this pod needs neither the pod network nor the Kubernetes API. hostNetwork skips
+      # the CNI, which is not ready for the first minute after a reboot (sandbox creation fails with
+      # "network is not ready"), and without the service account token it does not wait for the API
+      # server either. So the GPU is registered and the CDI spec written before GPU workloads start;
+      # otherwise the first GPU pod after a reboot fails with UnexpectedAdmissionError.
+      hostNetwork: true
+      automountServiceAccountToken: false
+      tolerations:
+        - operator: Exists
+      priorityClassName: system-node-critical
+      containers:
+        - name: jetson-device-plugin
+          image: ghcr.io/schwankner/jetson-device-plugin:v1.0.0
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            privileged: true
+          resources:
+            requests:
+              cpu: 5m
+              memory: 8Mi
+            limits:
+              cpu: 50m
+              memory: 32Mi
+          volumeMounts:
+            - name: device-plugin
+              mountPath: /var/lib/kubelet/device-plugins
+      volumes:
+        - name: device-plugin
+          hostPath:
+            path: /var/lib/kubelet/device-plugins

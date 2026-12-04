@@ -77,7 +77,7 @@ the Talos kernel (6.18) and provides one image per line. **r39 is the default.**
 | CUDA driver | 13.2 | 12.6; 13.2 opt-in through [`CUDA_COMPAT`](#cuda-13-r36-line) |
 | Installer | `custom-installer-jp7` | `custom-installer` |
 | Machine config patch | `manifests/talos/machine-patch.yaml` | `manifests/talos/machine-patch-r36.yaml` |
-| CDI manifest | `manifests/gpu/cdi-setup.yaml` | `manifests/gpu/cdi-setup-r36.yaml` |
+| GPU manifests | `manifests/gpu/cdi-setup.yaml`, `container-toolkit.yaml`, `device-plugin.yaml` (NVIDIA's device plugin) | `manifests/gpu/cdi-setup-r36.yaml`, `device-plugin-r36.yaml` |
 | Tested on | Orin NX 16 GB, AGX Orin 64 GB | Orin NX 16 GB, AGX Orin 64 GB |
 
 - **Same speed.** On the same board and clock, both lines give the same Ollama throughput, and CUDA 12 apps
@@ -162,14 +162,14 @@ talosctl kubeconfig ./kubeconfig --nodes "${NODE_IP}"
 ```bash
 export KUBECONFIG=kubeconfig
 
-# CDI setup: downloads the JetPack 7.2 (r39.2.1) libs, writes CDI spec, sets up firmware
+# Driver root: downloads the JetPack 7.2 (r39.2.1) libs and NVIDIA's CSV files (~190 MB from NVIDIA APT)
 kubectl apply -f manifests/gpu/cdi-setup.yaml
+kubectl rollout status daemonset/nvidia-cdi-setup -n nvidia-system --timeout=600s
 
-# Wait for libs to download (~1 min, ~26 MB from NVIDIA APT)
-kubectl rollout status daemonset/nvidia-cdi-setup -n nvidia-system --timeout=300s
+# NVIDIA's container toolkit (installs the CDI hook) and NVIDIA's device plugin (nvidia.com/gpu)
+kubectl apply -f manifests/gpu/container-toolkit.yaml -f manifests/gpu/device-plugin.yaml
 
-# Device plugin: exposes nvidia.com/gpu resource to Kubernetes
-kubectl apply -f manifests/gpu/device-plugin.yaml
+# r36 image instead: cdi-setup-r36.yaml and device-plugin-r36.yaml
 
 # Power mode: sets GPU to MAXN (918 MHz) for maximum inference performance
 kubectl apply -f manifests/gpu/power-mode.yaml

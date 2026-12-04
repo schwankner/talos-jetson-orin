@@ -3,8 +3,8 @@ name: Check r39 userspace
 # Verifies the pieces of the JetPack r39 GPU userspace that come from NVIDIA's apt repository
 # (component "som" of r39.2), without a kernel build and without pushing anything:
 #   - scripts/check-r39-userspace.sh runs the restore-libs.sh of manifests/gpu/cdi-setup.yaml
-#     (the script the node's init container runs): pinned package SHA-256, the libcuda closure,
-#     the libraries libcuda dlopen()s at cuInit;
+#     (the script the node's init container runs, in a privileged container of the same image):
+#     pinned package SHA-256, NVIDIA's CSV files for the device plugin, the libcuda/NVML closure;
 #   - scripts/build-r39-firmware.sh assembles the nvidia-firmware-ext extension (no push).
 # About 2 minutes. Also runs weekly, to notice early when NVIDIA changes the repository.
 
@@ -39,16 +39,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Make sure mikefarah yq is available
-        run: |
-          if ! yq --version 2>/dev/null | grep -q mikefarah; then
-            sudo curl -fsSL -o /usr/local/bin/yq \
-              https://github.com/mikefarah/yq/releases/latest/download/yq_linux_arm64
-            sudo chmod +x /usr/local/bin/yq
-          fi
-          yq --version
+      - name: Make sure PyYAML is available
+        run: python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml
 
-      - name: Fetch the libraries and verify the closure
+      - name: Build the driver root and verify it
         run: scripts/check-r39-userspace.sh "${RUNNER_TEMP}/userspace"
 
       - name: Assemble the firmware extension

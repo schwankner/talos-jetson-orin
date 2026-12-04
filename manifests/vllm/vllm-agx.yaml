@@ -57,8 +57,6 @@ spec:
     metadata:
       labels:
         app: vllm-agx
-      annotations:
-        cdi.k8s.io/gpu0: "nvidia.com/gpu=0"
     spec:
       nodeSelector:
         kubernetes.io/hostname: talos-0k9-6mb

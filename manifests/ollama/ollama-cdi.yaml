@@ -3,21 +3,23 @@
 #
 # This manifest relies on the Container Device Interface stack set up by:
 #
-#   manifests/gpu/cdi-setup.yaml (r36: cdi-setup-r36.yaml) — writes /var/run/cdi/nvidia-jetson.yaml
-#   manifests/gpu/device-plugin.yaml  — exposes nvidia.com/gpu resource
+#   r39 (default): manifests/gpu/cdi-setup.yaml, container-toolkit.yaml and device-plugin.yaml
+#                  (NVIDIA's k8s-device-plugin writes /var/run/cdi/k8s.device-plugin.nvidia.com-gpu.json)
+#   r36:           manifests/gpu/cdi-setup-r36.yaml and device-plugin-r36.yaml
+#                  (cdi-setup-r36 writes /var/run/cdi/nvidia-jetson.yaml)
 #   manifests/talos/machine-patch-cdi.yaml — enables CDI in containerd
 #
 # How it works:
 #   1. Pod requests resources.limits.nvidia.com/gpu: "1"
-#   2. nvidia-device-plugin AllocateResponse returns CDI device ID "nvidia.com/gpu=0"
-#   3. containerd reads /var/run/cdi/nvidia-jetson.yaml and automatically injects:
+#   2. The device plugin's AllocateResponse returns the CDI device ID of the GPU
+#   3. containerd reads the CDI spec and injects:
 #        • All nvgpu + nvhost device nodes
-#        • /var/lib/nvidia-tegra-libs/tegra → /usr/lib/aarch64-linux-gnu/nvidia (bind)
-#        • LD_LIBRARY_PATH pointing at the JetPack r36.5 libs
+#        • The JetPack libraries (bind mounts)
+#        • r39: NVIDIA's hooks (create-symlinks, update-ldcache); r36: LD_LIBRARY_PATH
 #   4. Ollama starts — CUDA init finds real libs and GPU devices; no extra steps needed
 #
 # CDI advantages over traditional hostPath approaches:
-#   ✓  No initContainer needed (firmware + symlink handled by nvidia-cdi-setup DaemonSet)
+#   ✓  No initContainer needed (handled by the nvidia-cdi-setup DaemonSet)
 #   ✓  No hostPath volume for /dev
 #   ✓  No hostPath volume for JetPack libs
 #   ✓  No manually set LD_LIBRARY_PATH
@@ -75,13 +77,6 @@ spec:
     metadata:
       labels:
         app: ollama
-      annotations:
-        # CDI pod annotation — tells containerd 2.x to inject the CDI device "nvidia.com/gpu=0"
-        # from the spec at /var/run/cdi/nvidia-jetson.yaml.  This injects all nvgpu + nvhost
-        # device nodes, the JetPack r36.5 library bind-mount, and LD_LIBRARY_PATH automatically.
-        # The device plugin (nvidia.com/gpu resource) handles Kubernetes scheduling;
-        # this annotation handles the actual containerd-level device + lib injection.
-        cdi.k8s.io/gpu0: "nvidia.com/gpu=0"
     spec:
       tolerations:
         - operator: Exists
@@ -124,15 +119,14 @@ spec:
             # the bottleneck rather than memory bandwidth.
             - name: GOGC
               value: "400"
-            # LD_LIBRARY_PATH is injected automatically by the CDI spec.
-            # No manual env override needed.
+            # No LD_LIBRARY_PATH needed: the CDI spec takes care of the library path.
           resources:
             requests:
               memory: 2Gi
             limits:
               memory: 14Gi
-              # ← CDI triggers here: device plugin returns "nvidia.com/gpu=0",
-              #   containerd injects all devices + lib mount + LD_LIBRARY_PATH.
+              # ← CDI triggers here: the device plugin returns the CDI device,
+              #   containerd injects all devices + libraries.
               nvidia.com/gpu: "1"
           # ✅ No privileged: true required — CDI injects GPU devices + libs automatically.
           # Verified 2026-04-10: qwen2.5:0.5b ran at ~50 tok/s without privileged.
