@@ -75,6 +75,19 @@ case "${JETPACK}" in
   *) echo "[ERROR] JETPACK must be r36 or r39, got '${JETPACK}'" >&2; exit 1 ;;
 esac
 
+# ── siderolabs glibc extension (r39 only) — derived from TALOS_VERSION ──────
+# NVIDIA's nvidia-cdi-hook is linked against glibc. With this extension it runs on the Talos host
+# (/lib/ld-linux-aarch64.so.1 and /sbin/ldconfig exist), so the CDI hooks of NVIDIA's device
+# plugin work (see docs/jetpack7.md). Ref and digest come from Image Factory's list of official
+# extensions for this Talos version, the same pin Image Factory itself uses. The tag alone moves.
+# Override via env: GLIBC_IMAGE=ghcr.io/siderolabs/glibc:<ver>@sha256:<digest> source scripts/common.sh
+GLIBC_IMAGE="${GLIBC_IMAGE:-}"
+if [ "${JETPACK}" = r39 ] && [ -z "${GLIBC_IMAGE}" ]; then
+  GLIBC_IMAGE="$(curl -fsSL "https://factory.talos.dev/version/${TALOS_VERSION}/extensions/official" \
+    | jq -r '.[] | select(.name == "siderolabs/glibc") | "\(.ref)@\(.digest)"')"
+  [ -z "${GLIBC_IMAGE}" ] && { echo "[ERROR] Could not find siderolabs/glibc for Talos ${TALOS_VERSION} in Image Factory" >&2; exit 1; }
+fi
+
 # ── Extension versions ───────────────────────────────────────────────────────
 NVGPU_VERSION="${NVGPU_VERSION:-5.13.0-drm-noshim}" # OE4T DRM stack (tegra-drm + host1x-nvhost + nvhwpm) → /dev/dri/renderD128 → CUDA; 5.13: only the three source patches conftest cannot cover, no -Wno flags
 FIRMWARE_EXT_TAG="${FIRMWARE_EXT_TAG:-v5}"        # v1 / v2 / v3 / v4 / v5 (pmu_pkc_prod_sig.bin added)
