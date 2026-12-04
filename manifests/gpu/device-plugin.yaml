@@ -19,7 +19,7 @@
 # it at the same time, set replicas in the ConfigMap below and restart the plugin:
 #   kubectl -n nvidia-system rollout restart ds/nvidia-device-plugin
 # The node then shows nvidia.com/gpu: <replicas>. There is no memory or fault isolation between
-# the pods (NVIDIA time-slicing). Tested on the AGX Orin with 2 replicas (docs/jetpack7.md).
+# the pods (NVIDIA time-slicing). Tested on the AGX Orin with 2 and 4 replicas (docs/jetpack7.md).
 #
 # Apply together with cdi-setup.yaml and container-toolkit.yaml (see cdi-setup.yaml).
 # The r36 line uses the custom plugin instead: device-plugin-r36.yaml.
