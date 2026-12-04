@@ -217,8 +217,8 @@ started when the first two ended. Running alone, share-c got about as many launc
 share-b together (427,300), so time-slicing splits the GPU without a big loss. There is no memory or compute
 isolation between the pods.
 
-Not tested: a full node reboot with the time-slicing config. Test files: `cudashare.py`, `sharepods.yaml`
-and `plugin-ts.yaml` in `~/.local/share/jetson-test/drafts/tegra-csv-test/`.
+Test files: `cudashare.py`, `sharepods.yaml` and `plugin-ts.yaml` in
+`~/.local/share/jetson-test/drafts/tegra-csv-test/`. A reboot with time-slicing turned on is tested below.
 
 Four replicas (test 2026-12-04, evening, with the final manifests of the next sections, `replicas: 4` in the
 ConfigMap of `device-plugin.yaml`): the node showed `nvidia.com/gpu: 4`. Ollama held one replica (model
@@ -233,6 +233,13 @@ loaded, idle). Four test pods, 45 s each, no `LD_LIBRARY_PATH`:
 
 Three pods ran at the same time next to Ollama; share-d waited for a free replica. The three together got
 426,100 launches, about as many as share-d alone. The GPU is split evenly between the pods.
+
+Reboot with time-slicing on (test 2026-12-04, `replicas: 3`, `talosctl reboot`): the node was back after 2.5 min
+with `nvidia.com/gpu: 3`. The plugin registered in the same second as the node came back. Ollama started on the
+GPU; one Ollama pod was rejected with `UnexpectedAdmissionError` before that (the known race, see below), and
+6 pods ended with `NodeShutdown` during the shutdown. Then two test pods ran next to Ollama at the same time
+(214,700 launches each in 45 s, results OK); the third stayed `Pending` and ran alone afterwards (454,900, OK).
+The config is back to the default (no sharing) afterwards.
 
 ### NVIDIA's CDI hooks on Talos (quick test 2026-12-04)
 
