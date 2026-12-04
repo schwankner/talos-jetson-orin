@@ -219,18 +219,46 @@ without its display code: the Orin display is driven by nvdisplay, not by tegra-
 
 ### CDI (Container Device Interface)
 
-The `nvidia-cdi-setup` DaemonSet:
-1. Downloads real JetPack userspace libs from NVIDIA's public APT (r39.2.1 from the `som` component,
-   about 26 MB; r36.5 on the r36 line)
-2. r36 line only: syncs the GPU firmware to NVMe `/var/fw-fresh` and points `firmware_class.path` there
-   (BUGS.md, Bugs 1 and 27). The r39 line needs neither: its firmware sits in `/usr/lib/firmware/nvidia/ga10b`,
-   where the kernel finds it on its default search path; the r39 manifest only removes an old `/var/fw-fresh`
+#### r39 line (default): NVIDIA's device plugin
+
+Three DaemonSets in `nvidia-system`, two of them NVIDIA's own images:
+
+1. `nvidia-cdi-setup` ([`cdi-setup.yaml`](manifests/gpu/cdi-setup.yaml)) builds the driver root
+   `/var/lib/nvidia-tegra-csvroot`. It unpacks six pinned debs of Jetson Linux 39.2.1 from NVIDIA's
+   APT (`som` component, about 190 MB download, about 540 MB on disk, once per version). NVIDIA's
+   CSV files come with them, and NVIDIA's `nv-load-gpu-libs.sh` writes `l4t.csv` as on JetPack.
+   The DaemonSet also opens the GPU device nodes for the containers and removes files of the old setup.
+2. `nvidia-container-toolkit` ([`container-toolkit.yaml`](manifests/gpu/container-toolkit.yaml)):
+   NVIDIA's toolkit image v1.20.2, only used to install `nvidia-cdi-hook` to `/var/lib/nvidia/toolkit`.
+   The hook needs the `glibc` extension, which is part of the r39 image.
+3. `nvidia-device-plugin` ([`device-plugin.yaml`](manifests/gpu/device-plugin.yaml)): NVIDIA's
+   k8s-device-plugin v0.20.2 in Tegra CSV mode. It reads the CSV files from the driver root, writes the
+   CDI spec `/var/run/cdi/k8s.device-plugin.nvidia.com-gpu.json` and registers `nvidia.com/gpu`.
+
+A GPU pod only requests `nvidia.com/gpu: 1`. The kubelet hands the CDI device to containerd, and
+containerd injects:
+- the device nodes: `/dev/nvgpu/igpu0/*`, the `/dev/nvhost-*-gpu` nodes, `/dev/dri/card0`,
+  `/dev/dri/renderD128`, `/dev/nvmap`, `/dev/host1x-fence`
+- the libraries from the driver root at their JetPack paths, among them `libcuda` and `libnvidia-ml` (NVML)
+- NVIDIA's hooks `create-symlinks` and `update-ldcache`. The pod finds `libcuda.so.1` through
+  `ldconfig`; no `LD_LIBRARY_PATH` and no annotation are needed.
+
+To share the GPU between several pods, turn on time-slicing in the ConfigMap of `device-plugin.yaml`
+and restart the plugin. Details and test results are in [docs/jetpack7.md](docs/jetpack7.md).
+
+#### r36 line: own CDI spec and device plugin
+
+The `nvidia-cdi-setup` DaemonSet of [`cdi-setup-r36.yaml`](manifests/gpu/cdi-setup-r36.yaml):
+1. Downloads real JetPack r36.5 userspace libs from NVIDIA's public APT
+2. Syncs the GPU firmware to NVMe `/var/fw-fresh` and points `firmware_class.path` there
+   (BUGS.md, Bugs 1 and 27)
 3. Writes `/var/run/cdi/nvidia-jetson.yaml` — the CDI spec containerd reads per pod
 
-The `nvidia-device-plugin` exposes `nvidia.com/gpu: 1` as a Kubernetes extended resource.
-When a pod requests it, containerd reads the CDI spec and injects devices + libs automatically.
+The own `jetson-device-plugin` ([`device-plugin-r36.yaml`](manifests/gpu/device-plugin-r36.yaml),
+source in `plugins/jetson-device-plugin`) exposes `nvidia.com/gpu: 1`. On `Allocate` it returns the CDI
+device `nvidia.com/gpu=0`, so GPU pods also only request the resource.
 
-**CDI-injected into every GPU pod:**
+**CDI-injected into every GPU pod (r36):**
 - `/dev/nvgpu/igpu0/*` — GPU command submission channels
 - `/dev/dri/renderD128` — DRM render node (required for `cuInit`)
 - `/dev/nvmap` — GPU memory allocator
@@ -243,9 +271,9 @@ The CDI `LD_LIBRARY_PATH` overrides one set in the pod spec, so library selectio
 setting in the DaemonSet, not a per-pod one.
 
 `/etc/nv_tegra_release` lets generic images run on the GPU. vLLM detects the CUDA platform through
-NVML, which Tegra does not have, and then falls back to looking for this file. Without it, vLLM from
+NVML, which the r36 setup does not provide, and then falls back to looking for this file. Without it, vLLM from
 PyPI fails at startup with `RuntimeError: Device string must not be empty`. The `cdi-writer` writes the
-file before the spec (`# R36 (release), REVISION: 5.0, ...`, or `R39 ... 2.1` on the r39 line).
+file before the spec (`# R36 (release), REVISION: 5.0, ...`).
 
 After changing `cdi-setup-r36.yaml` or `cdi-setup.yaml`, restart the DaemonSet with
 `kubectl -n nvidia-system rollout restart ds/nvidia-cdi-setup`. `kubectl apply` alone only updates the
@@ -461,11 +489,12 @@ cause them:
   admitted the GPU pod before the device plugin had registered `nvidia.com/gpu` again. The ReplicaSet
   replaces it, and the next pod starts on the GPU.
 
-The GPU DaemonSets (`device-plugin`, `cdi-setup`, `power-mode`) use `hostNetwork` and no service
-account token, so they do not wait for the CNI or the API server after a boot. On an AGX Orin this cut
-the time between the first rejected GPU pod and the plugin registration from 36 s to 2 s, and the
-earlier storms of dozens of failed pods are gone. One rejected pod can still happen, because the kubelet
-admits the GPU pod in the same second as it starts the plugin. The failed pods are harmless; to remove
+The GPU DaemonSets (`device-plugin`, `container-toolkit`, `cdi-setup`, `power-mode`) use `hostNetwork`
+and no service account token, so they do not wait for the CNI or the API server after a boot. With the
+own r36 plugin on an AGX Orin this cut the time between the first rejected GPU pod and the plugin
+registration from 36 s to 2 s, and usually only one pod was rejected. With NVIDIA's plugin (r39) the
+kubelet admitted the GPU pods about 25 s before the node pods started; the ReplicaSet created 23 pods
+until one was admitted, about 30 s in all (docs/jetpack7.md). The failed pods are harmless; to remove
 them:
 ```bash
 kubectl delete pods -n <namespace> --field-selector=status.phase=Failed
