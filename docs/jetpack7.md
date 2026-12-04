@@ -386,6 +386,10 @@ unversioned symlinks). The plugin logs a warning for each and skips them. It als
 `/etc/nv_tegra_release` is missing: it looks for this file on the host, not in the driver root, and Talos has
 none. CUDA, NVML, Ollama and the PTX JIT do not need it.
 
+I tested this on the AGX Orin only. The Orin NX uses the same image, the same six packages, the same CSV files
+and the same GPU manifests, so I did not test it separately. `ollama-cdi.yaml` (the Ollama manifest for the NX)
+has not run with NVIDIA's plugin yet; its only change is the removed annotation, the same as in `ollama-agx.yaml`.
+
 Test on the AGX Orin (Talos v1.14.7, image with `glibc` 2.44), applied with `kubectl apply` over the old setup:
 
 - The old spec `/var/run/cdi/nvidia-jetson.yaml` and the old `/var/lib/nvidia-tegra-libs` were removed by the
