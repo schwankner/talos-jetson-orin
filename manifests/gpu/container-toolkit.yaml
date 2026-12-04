@@ -1,0 +1,68 @@
+---
+# nvidia-container-toolkit (JetPack r39 / JetPack 7.2, default line) — installs NVIDIA's CDI hook
+#
+# NVIDIA's container-toolkit image, used only as an installer. It copies the toolkit binaries to
+# /var/lib/nvidia/toolkit on the host. Among them is nvidia-cdi-hook, a real ELF binary since
+# v1.20.0 (no shell wrapper). NVIDIA's device plugin (manifests/gpu/device-plugin.yaml) puts this
+# hook into the CDI spec it writes, so every GPU container gets NVIDIA's create-symlinks and
+# update-ldcache hooks. The hook is linked against glibc; the siderolabs glibc extension in the r39
+# image provides glibc and /sbin/ldconfig on the Talos host (see docs/jetpack7.md).
+#
+#   NO_RUNTIME_CONFIG=true        do not touch the containerd config (Talos uses CDI, no runtime class)
+#   TOOLKIT_INSTALL_DIR           install below /var/lib/nvidia (persistent, writable on Talos)
+#   NVIDIA_CONTAINER_RUNTIME_RUNTIMES=runc   the low-level runtime the installed wrappers would use
+#
+# The container installs on start and then waits. On a restart it removes the directory and installs
+# it again.
+#
+# Apply together with cdi-setup.yaml and device-plugin.yaml (see cdi-setup.yaml).
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: nvidia-container-toolkit
+  namespace: nvidia-system
+  labels:
+    app: nvidia-container-toolkit
+spec:
+  selector:
+    matchLabels:
+      app: nvidia-container-toolkit
+  updateStrategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app: nvidia-container-toolkit
+    spec:
+      # Boot ordering as in cdi-setup.yaml: no pod network and no API server needed, so the hook is
+      # installed before GPU workloads start after a reboot.
+      hostNetwork: true
+      automountServiceAccountToken: false
+      tolerations:
+        - operator: Exists
+      priorityClassName: system-node-critical
+      containers:
+        - name: toolkit
+          image: nvcr.io/nvidia/k8s/container-toolkit:v1.20.2
+          env:
+            - name: NO_RUNTIME_CONFIG
+              value: "true"
+            - name: TOOLKIT_INSTALL_DIR
+              value: /var/lib/nvidia
+            - name: NVIDIA_CONTAINER_RUNTIME_RUNTIMES
+              value: runc
+          securityContext:
+            privileged: true
+          resources:
+            requests:
+              cpu: 5m
+              memory: 16Mi
+          volumeMounts:
+            - name: install
+              mountPath: /var/lib/nvidia
+      volumes:
+        - name: install
+          hostPath:
+            path: /var/lib/nvidia
+            type: DirectoryOrCreate

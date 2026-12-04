@@ -59,8 +59,6 @@ spec:
     metadata:
       labels:
         app: ollama-agx
-      annotations:
-        cdi.k8s.io/gpu0: "nvidia.com/gpu=0"
     spec:
       nodeSelector:
         kubernetes.io/hostname: talos-0k9-6mb
@@ -68,7 +66,7 @@ spec:
         - operator: Exists
       initContainers:
         - name: pull-model
-          image: ollama/ollama:0.20.5
+          image: ollama/ollama:0.40.21
           imagePullPolicy: IfNotPresent
           command:
             - sh
@@ -85,7 +83,9 @@ spec:
                 fi
                 sleep 2
               done
-              ollama pull qwen3.6:35b
+              # A failed pull (registry down, or a model manifest that needs a newer Ollama) is not
+              # fatal when the model is already on the volume.
+              ollama pull qwen3.6:35b || ollama show qwen3.6:35b >/dev/null
           env:
             - name: OLLAMA_HOST
               value: "127.0.0.1:11434"
@@ -98,7 +98,7 @@ spec:
               mountPath: /models
       containers:
         - name: ollama
-          image: ollama/ollama:0.20.5
+          image: ollama/ollama:0.40.21
           imagePullPolicy: IfNotPresent
           command: ["ollama", "serve"]
           ports:

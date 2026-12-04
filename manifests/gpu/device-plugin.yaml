@@ -1,29 +1,43 @@
 ---
-# jetson-device-plugin — exposes nvidia.com/gpu as a Kubernetes extended resource
+# nvidia-device-plugin (JetPack r39 / JetPack 7.2, default line) — NVIDIA's k8s-device-plugin
 #
-# Custom CDI-native device plugin for Jetson Orin (nvgpu 5.x, NVHOST=n).
-# Source: plugins/jetson-device-plugin/main.go
+# NVIDIA's own device plugin in Tegra CSV mode registers nvidia.com/gpu (the Orin iGPU):
+#   - It reads NVIDIA's CSV files (devices.csv, drivers.csv, l4t.csv) from the driver root that
+#     cdi-setup.yaml builds in /var/lib/nvidia-tegra-csvroot (mounted at /driver-root).
+#   - It writes the CDI spec /var/run/cdi/k8s.device-plugin.nvidia.com-gpu.json and hands the CDI
+#     device to the kubelet (cdi-cri). containerd injects the device nodes, the libraries and
+#     NVIDIA's hooks. The hooks come from container-toolkit.yaml (/var/lib/nvidia/toolkit).
+#   - NVML (libnvidia-ml from the driver root) is used for device info; LD_LIBRARY_PATH points the
+#     plugin there.
 #
-# Device injection strategy (CDI, two-layer):
-#   1. Kubernetes resource: requests nvidia.com/gpu: 1 → kubelet calls Allocate()
-#   2. AllocateResponse returns CDIDevices: [{Name: "nvidia.com/gpu=0"}]
-#   3. kubelet passes CDI device ID to containerd via CRI CDIDevices field
-#   4. containerd reads /var/run/cdi/nvidia-jetson.yaml (written by nvidia-cdi-setup)
-#      and injects all nvgpu + nvhost device nodes, JetPack r36.5 lib bind-mount,
-#      and LD_LIBRARY_PATH automatically — no hostPath mounts needed.
+# GPU workloads only request the resource; no CDI annotation, hostPath or LD_LIBRARY_PATH needed:
+#   resources:
+#     limits:
+#       nvidia.com/gpu: 1
 #
-# Why custom plugin and not squat/generic-device-plugin:
-#   squat/generic-device-plugin does not support CDIDevices in AllocateResponse.
-#   containerd 2.x requires CDI devices via CRI CDIDevices field (pod annotations
-#   are NOT processed in containerd 2.x). A custom plugin is the minimal solution.
+# Sharing the GPU (time-slicing): by default the GPU is handed out once. To let several pods use
+# it at the same time, set replicas in the ConfigMap below and restart the plugin:
+#   kubectl -n nvidia-system rollout restart ds/nvidia-device-plugin
+# The node then shows nvidia.com/gpu: <replicas>. There is no memory or fault isolation between
+# the pods (NVIDIA time-slicing). Tested on the AGX Orin with 2 and 4 replicas (docs/jetpack7.md).
 #
-# Prerequisites:
-#   - nvidia-cdi-setup DaemonSet Running (CDI spec at /var/run/cdi/nvidia-jetson.yaml)
-#   - containerd with CDI enabled (machine-patch-cdi.yaml applied)
-#   - DevicePluginCDIDevices feature gate: GA in K8s 1.35 (enabled by default)
-#
-# Apply:
-#   kubectl apply -f manifests/gpu/device-plugin.yaml
+# Apply together with cdi-setup.yaml and container-toolkit.yaml (see cdi-setup.yaml).
+# The r36 line uses the custom plugin instead: device-plugin-r36.yaml.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nvidia-device-plugin-config
+  namespace: nvidia-system
+data:
+  config.yaml: |
+    version: v1
+    # Uncomment to share the GPU between several pods (time-slicing):
+    # sharing:
+    #   timeSlicing:
+    #     resources:
+    #       - name: nvidia.com/gpu
+    #         replicas: 2
 ---
 apiVersion: apps/v1
 kind: DaemonSet
@@ -54,22 +68,53 @@ spec:
         - operator: Exists
       priorityClassName: system-node-critical
       containers:
-        - name: jetson-device-plugin
-          image: ghcr.io/schwankner/jetson-device-plugin:v1.0.0
-          imagePullPolicy: IfNotPresent
+        - name: nvidia-device-plugin
+          image: nvcr.io/nvidia/k8s-device-plugin:v0.20.2
+          args:
+            - --device-discovery-strategy=tegra
+            - --device-list-strategy=cdi-cri
+            - --device-id-strategy=index
+            - --driver-root=/var/lib/nvidia-tegra-csvroot
+            - --driver-root-ctr-path=/driver-root
+            - --dev-root=/
+            - --nvidia-cdi-hook-path=/var/lib/nvidia/toolkit/nvidia-cdi-hook
+            - --config-file=/config/config.yaml
+          env:
+            - name: LD_LIBRARY_PATH
+              value: /driver-root/usr/lib/aarch64-linux-gnu/nvidia
           securityContext:
             privileged: true
           resources:
             requests:
-              cpu: 5m
-              memory: 8Mi
-            limits:
-              cpu: 50m
+              cpu: 10m
               memory: 32Mi
           volumeMounts:
-            - name: device-plugin
+            - name: device-plugins
               mountPath: /var/lib/kubelet/device-plugins
+            - name: driver-root
+              mountPath: /driver-root
+              readOnly: true
+            - name: dev
+              mountPath: /dev
+            - name: cdi
+              mountPath: /var/run/cdi
+            - name: config
+              mountPath: /config
       volumes:
-        - name: device-plugin
+        - name: device-plugins
           hostPath:
             path: /var/lib/kubelet/device-plugins
+        - name: driver-root
+          hostPath:
+            path: /var/lib/nvidia-tegra-csvroot
+            type: DirectoryOrCreate
+        - name: dev
+          hostPath:
+            path: /dev
+        - name: cdi
+          hostPath:
+            path: /var/run/cdi
+            type: DirectoryOrCreate
+        - name: config
+          configMap:
+            name: nvidia-device-plugin-config

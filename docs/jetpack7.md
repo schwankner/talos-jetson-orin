@@ -217,8 +217,29 @@ started when the first two ended. Running alone, share-c got about as many launc
 share-b together (427,300), so time-slicing splits the GPU without a big loss. There is no memory or compute
 isolation between the pods.
 
-Not tested: a full node reboot with the time-slicing config, and more than two replicas. Test files:
-`cudashare.py`, `sharepods.yaml` and `plugin-ts.yaml` in `~/.local/share/jetson-test/drafts/tegra-csv-test/`.
+Test files: `cudashare.py`, `sharepods.yaml` and `plugin-ts.yaml` in
+`~/.local/share/jetson-test/drafts/tegra-csv-test/`. A reboot with time-slicing turned on is tested below.
+
+Four replicas (test 2026-12-04, evening, with the final manifests of the next sections, `replicas: 4` in the
+ConfigMap of `device-plugin.yaml`): the node showed `nvidia.com/gpu: 4`. Ollama held one replica (model
+loaded, idle). Four test pods, 45 s each, no `LD_LIBRARY_PATH`:
+
+| Pod | Start (UTC) | End (UTC) | Kernel launches | Results |
+|---|---|---|---|---|
+| share-a | 21:07:19 | 21:08:04 | 142,100 | OK |
+| share-b | 21:07:19 | 21:08:04 | 142,000 | OK |
+| share-c | 21:07:19 | 21:08:04 | 142,000 | OK |
+| share-d | 21:08:07 | 21:08:52 | 455,500 | OK |
+
+Three pods ran at the same time next to Ollama; share-d waited for a free replica. The three together got
+426,100 launches, about as many as share-d alone. The GPU is split evenly between the pods.
+
+Reboot with time-slicing on (test 2026-12-04, `replicas: 3`, `talosctl reboot`): the node was back after 2.5 min
+with `nvidia.com/gpu: 3`. The plugin registered in the same second as the node came back. Ollama started on the
+GPU; one Ollama pod was rejected with `UnexpectedAdmissionError` before that (the known race, see below), and
+6 pods ended with `NodeShutdown` during the shutdown. Then two test pods ran next to Ollama at the same time
+(214,700 launches each in 45 s, results OK); the third stayed `Pending` and ran alone afterwards (454,900, OK).
+The config is back to the default (no sharing) afterwards.
 
 ### NVIDIA's CDI hooks on Talos (quick test 2026-12-04)
 
@@ -337,7 +358,7 @@ So NVIDIA's device plugin with time-slicing runs on Talos with these parts:
 Own parts that are still needed: the L4T libraries on the host and the CSV driver root
 (`/var/lib/nvidia-tegra-csvroot`).
 
-Not tested yet: a reboot with this setup, and more than 2 replicas.
+More than 2 replicas and a reboot with time-slicing on are tested in the section "Sharing the GPU between pods" above.
 
 Notes:
 
@@ -348,6 +369,114 @@ Notes:
   `tarballPath` (a flattened `podman export`) and ran the imager without credentials.
 
 Test files: `~/.local/share/jetson-test/drafts/tegra-toolkit-test/`.
+
+### NVIDIA's device plugin as the default (test 2026-12-04)
+
+The r39 line now uses NVIDIA's tools for the GPU in Kubernetes. The own device plugin and the own CDI spec
+are gone from this line. They stay for r36 (`device-plugin-r36.yaml`, `cdi-setup-r36.yaml`).
+
+- `manifests/gpu/cdi-setup.yaml` builds the driver root `/var/lib/nvidia-tegra-csvroot` in the JetPack layout.
+  It unpacks six debs of Jetson Linux 39.2.1 from NVIDIA's apt repository (version and SHA-256 pinned):
+  `nvidia-l4t-core`, `-cuda`, `-cuda-nvgpu`, `-3d-core`, `-nvml` and `-init`. From `-init` it only takes
+  NVIDIA's CSV files (`devices.csv`, `drivers.csv`) and NVIDIA's script `nv-load-gpu-libs.sh`. That script
+  writes `l4t.csv` with the `libcuda` of the nvgpu variant, as it does at boot on JetPack. It writes to fixed
+  paths, so the init container bind-mounts the new root's `/opt/nvidia` and CSV directory there while it runs.
+  There is no own library list any more. The root is about 540 MB on disk (190 MB download), built once per
+  version.
+- `manifests/gpu/container-toolkit.yaml`: NVIDIA's toolkit v1.20.2, only as installer of `nvidia-cdi-hook`.
+- `manifests/gpu/device-plugin.yaml`: NVIDIA's device plugin v0.20.2 in Tegra CSV mode, with a ConfigMap.
+  By default the GPU is handed out once. Time-slicing is one commented block in the ConfigMap.
+- Workloads only request `nvidia.com/gpu: 1`. The `cdi.k8s.io` annotations are gone.
+
+The CSV files list some files that the six debs do not contain (GStreamer, MPS, Vulkan SC, V4L2 plugins, some
+unversioned symlinks). The plugin logs a warning for each and skips them. It also warns that
+`/etc/nv_tegra_release` is missing: it looks for this file on the host, not in the driver root, and Talos has
+none. CUDA, NVML, Ollama and the PTX JIT do not need it.
+
+I tested this on the AGX Orin only. The Orin NX uses the same image, the same six packages, the same CSV files
+and the same GPU manifests, so I did not test it separately. `ollama-cdi.yaml` (the Ollama manifest for the NX)
+has not run with NVIDIA's plugin yet; its only change is the removed annotation, the same as in `ollama-agx.yaml`.
+
+Test on the AGX Orin (Talos v1.14.7, image with `glibc` 2.44), applied with `kubectl apply` over the old setup:
+
+- The old spec `/var/run/cdi/nvidia-jetson.yaml` and the old `/var/lib/nvidia-tegra-libs` were removed by the
+  new `cdi-setup`.
+- The plugin wrote `/var/run/cdi/k8s.device-plugin.nvidia.com-gpu.json` (device `0`, 28 device nodes,
+  52 mounts, hooks `create-symlinks`, `enable-cuda-compat`, `update-ldcache`) and registered `nvidia.com/gpu: 1`.
+- Ollama 0.20.5 found the GPU (`library=CUDA compute=8.7 driver=13.2`). In the pod, `ldconfig -p` lists
+  `libcuda.so.1` from `/opt/nvidia/l4t-gpu-libs/nvgpu` and `libnvidia-ml.so.1`. No own `LD_LIBRARY_PATH`.
+
+Ollama throughput (256 tokens, temperature 0, mean of 3 runs after a warm-up):
+
+| Model | Own plugin (before) | NVIDIA's plugin | After reboot |
+|---|---|---|---|
+| qwen3:4b | 37.4 tok/s | 37.4 tok/s | 37.5 tok/s |
+| qwen3.6:35b | 25.1 tok/s | 25.0 tok/s | 25.1 tok/s |
+
+Reboot: the node came back schedulable with `nvidia.com/gpu: 1`. The `cdi-setup` init container skipped the
+build (`already present`), the plugin registered one second after its container started. The first Ollama
+pods after the reboot still fail with `UnexpectedAdmissionError`: the kubelet admits them before any node pod
+runs (the failed pods were created 15:39:02 to 15:39:17, the GPU pods started 15:39:26 to 15:39:31). This is
+the known race after a reboot. The ReplicaSet creates new pods until one is admitted; here that took about
+30 s and left 23 failed pods behind (with the own plugin it was usually one). Ollama then ran normally.
+
+Two things I hit on the way that are not caused by the plugin:
+
+- The `pull-model` init container of `ollama-agx.yaml` failed: the Ollama registry now asks for a newer Ollama
+  to pull `qwen3.6:35b` (`412 ... requires a newer version of Ollama`). The model was already on the volume, so a
+  failed pull is no longer fatal when `ollama show` finds the model.
+- vLLM was not tested in this first round: there was no complete model on the AGX. `/var/lib/vllm-agx/hf` has
+  93 GB, but these are Xet chunk caches; the snapshot links to the `.safetensors` files point to nothing. vLLM was
+  tested later with Qwen4 (next section).
+
+`scripts/check-r39-userspace.sh` (CI) now runs the same init script in a privileged container of the same
+image and checks the CSV files, `l4t.csv`, `libcuda` and the closure of the libraries CUDA and NVML load.
+On macOS with podman, unpacking `nvidia-l4t-3d-core` into a bind-mounted host folder fails (absolute symlinks,
+`Permission denied`); in a folder inside the container it works.
+
+#### Ollama 0.40.21 and Qwen4 (test 2026-12-04)
+
+Same setup, NVIDIA's plugin, AGX Orin 64 GB. `ollama-agx.yaml` moves from Ollama 0.20.5 to 0.40.21. The new
+version still picks its JetPack 6 CUDA libraries (`cuda_jetpack6`) and finds the GPU (`compute=8.7
+driver=13.2`, 61.1 GiB). Same benchmark as above:
+
+| Model | Ollama 0.20.5 | Ollama 0.40.21 |
+|---|---|---|
+| qwen3:4b | 37.4 tok/s | 40.0 tok/s |
+| qwen3.6:35b | 25.0 tok/s | 55.0 tok/s |
+| qwen4:latest | — (needs a newer Ollama) | 32.4 tok/s |
+
+`qwen4:latest` is Qwen4-35B-A3B in Q4_K_M (36 GB download). Despite the name it has 56.4B parameters
+(mixture of experts, about 3B active). With the default context of 262144 tokens Ollama reports 22,233 MiB
+for it, and it runs 100 % on the GPU. Prompt processing was about 125 tok/s.
+
+#### vLLM with Qwen4 (test 2026-12-04)
+
+Same setup. The Jetson vLLM image of NVIDIA AI IOT (`latest-jetson-orin`, April 2026) is too old for Qwen4, so I
+used the upstream image `vllm/vllm-openai:qwen4-arm64-cu132` (2026-12-03, CUDA 13.2.1, built for SBSA). The
+official FP8 model is 60 GB and does not fit next to the system in 64 GB, so I took a 4-bit community quant:
+`halt95/Qwen4-35B-A3B-W4A16-Merlin` (compressed-tensors, 45 GB on disk), tokenizer from `Qwen/Qwen4-35B-A3B`.
+Ollama was scaled to 0 for the test.
+
+```
+vllm serve halt95/Qwen4-35B-A3B-W4A16-Merlin --served-model-name=qwen4 --tokenizer=Qwen/Qwen4-35B-A3B
+  --trust-remote-code --gpu-memory-utilization=0.70 --max-num-seqs=16 --max-model-len=8192
+  --enable-prefix-caching --reasoning-parser=qwen4 --enable-auto-tool-choice --tool-call-parser=qwen4
+  '--engram-config={"disk_offload": true}' '--limit-mm-per-prompt={"image":0,"video":0}'
+```
+
+- vLLM found the GPU through NVIDIA's plugin: `/etc/nv_tegra_release` is not needed any more, NVML from the
+  driver root is enough. No own `LD_LIBRARY_PATH`, no annotation.
+- **Memory:** the first start ended with `CUDA out of memory` during the memory profiling (0.5 GiB free). The
+  weights took only 20.9 GiB, but vLLM keeps Qwen4's PLE embedding tables in host memory by default
+  (`EngramConfig(cpu_offload=True)`). On the Orin host and GPU memory are the same RAM, so this saves nothing.
+  `--engram-config={"disk_offload": true}` reads the rows of these tables from the checkpoint files on the NVMe
+  instead. With that and `--gpu-memory-utilization=0.70` it started: 22.6 GiB KV cache (404,918 tokens), start
+  about 5 minutes (weights 52 s, profiling and warm-up about 4 minutes).
+- **Speed** (256 tokens, `temperature` 0, thinking off): 26.6 tok/s for one request (Ollama: 32.4 tok/s),
+  time to first token 0.24 s. Four requests at the same time: 80.0 tok/s in total, 20.0 tok/s each.
+- Download: the Hugging Face client (`hf`, Xet) stayed at one connection and loaded at about 1.3 MB/s.
+  With `HF_HUB_DISABLE_XET=1` it loaded over plain HTTP, between 3 and 76 MB/s.
 
 ## Flashing the board (JetPack 7 firmware)
 
