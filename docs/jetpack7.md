@@ -358,7 +358,7 @@ So NVIDIA's device plugin with time-slicing runs on Talos with these parts:
 Own parts that are still needed: the L4T libraries on the host and the CSV driver root
 (`/var/lib/nvidia-tegra-csvroot`).
 
-Not tested yet: more than 2 replicas. The reboot is tested in the next section.
+More than 2 replicas and a reboot with time-slicing on are tested in the section "Sharing the GPU between pods" above.
 
 Notes:
 
