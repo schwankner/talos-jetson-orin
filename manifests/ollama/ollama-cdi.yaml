@@ -3,10 +3,8 @@
 #
 # This manifest relies on the Container Device Interface stack set up by:
 #
-#   r39 (default): manifests/gpu/cdi-setup.yaml, container-toolkit.yaml and device-plugin.yaml
-#                  (NVIDIA's k8s-device-plugin writes /var/run/cdi/k8s.device-plugin.nvidia.com-gpu.json)
-#   r36:           manifests/gpu/cdi-setup-r36.yaml and device-plugin-r36.yaml
-#                  (cdi-setup-r36 writes /var/run/cdi/nvidia-jetson.yaml)
+#   manifests/gpu/cdi-setup.yaml, container-toolkit.yaml and device-plugin.yaml
+#   (NVIDIA's k8s-device-plugin writes /var/run/cdi/k8s.device-plugin.nvidia.com-gpu.json)
 #   manifests/talos/machine-patch-cdi.yaml — enables CDI in containerd
 #
 # How it works:
@@ -15,7 +13,7 @@
 #   3. containerd reads the CDI spec and injects:
 #        • All nvgpu + nvhost device nodes
 #        • The JetPack libraries (bind mounts)
-#        • r39: NVIDIA's hooks (create-symlinks, update-ldcache); r36: LD_LIBRARY_PATH
+#        • NVIDIA's hooks (create-symlinks, update-ldcache)
 #   4. Ollama starts — CUDA init finds real libs and GPU devices; no extra steps needed
 #
 # CDI advantages over traditional hostPath approaches:

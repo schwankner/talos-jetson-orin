@@ -1,8 +1,7 @@
-# Talos machine config patch — Jetson Orin (all SKUs), JetPack 7.2 / r39 (default line)
+# Talos machine config patch — Jetson Orin (all SKUs), JetPack 7.2 / r39
 #
 # Sets installer image + kernel module load order for the r39 GPU stack.
 # Apply together with machine-patch-cdi.yaml for full GPU container support.
-# The r36 (JetPack 6) line uses machine-patch-r36.yaml instead (see README, "Two driver lines").
 #
 # How to apply (fresh install, maintenance mode):
 #   talosctl apply-config --insecure --nodes <jetson-ip> \

@@ -42,9 +42,9 @@ jobs:
               && echo "OK: $f" || { echo "FAIL: $f"; exit 1; }
           done
 
-      - name: Validate nvidia-tegra-nvgpu/pkg.yaml and nvidia-tegra-nvgpu-r39/pkg.yaml
+      - name: Validate nvidia-tegra-nvgpu-r39/pkg.yaml
         run: |
-          for f in nvidia-tegra-nvgpu/pkg.yaml nvidia-tegra-nvgpu-r39/pkg.yaml; do
+          for f in nvidia-tegra-nvgpu-r39/pkg.yaml; do
             python3 -c "import yaml, sys; yaml.safe_load(open('$f'))" \
               && echo "OK: $f" || { echo "FAIL: $f"; exit 1; }
           done

@@ -1,8 +1,9 @@
-# JetPack 7.2 (Jetson Linux r39 / CUDA 13) on Orin — the default build line
+# JetPack 7.2 (Jetson Linux r39 / CUDA 13) on Orin — the build line
 
-r39 is the default build line (`JETPACK=r39`, since 2026-11-25). It builds the GPU driver from NVIDIA's own
-r39.2.1 sources and uses the r39 userspace, which provides the CUDA 13 driver libraries. The r36 line (JetPack 6.x,
-OE4T r36.5 sources) stays available with `JETPACK=r36` and is unchanged.
+r39 is the only build line. It was the default from 2026-11-25; the JetPack 6 line (r36) was dropped after the
+switch to NVIDIA's device plugin (decision 2026-12-04). r39 builds the GPU driver from NVIDIA's own r39.2.1 sources
+and uses the r39 userspace, which provides the CUDA 13 driver libraries. The last r36 images stay in the registry
+(`custom-installer:<talos>-<kernel>-nvgpu5.13.0-drm-noshim`); they are not built any more.
 
 **Status (first test).** Tested on an Orin NX 16 GB (Seeed reComputer J401) with Talos v1.14.2 / kernel 6.18.54: the board's
 QSPI flashed to r39.2.0, all modules load, `cuInit` succeeds, llama.cpp (a CUDA 12.6 container image) runs on the
@@ -11,7 +12,9 @@ kernel faults, and the node cold-booted cleanly after a power loss. CUDA 13 *con
 
 ## What is different from r36
 
-| | r36 (`JETPACK=r36`) | r39 (default) |
+For reference, the dropped r36 line next to r39:
+
+| | r36 (dropped) | r39 |
 |---|---|---|
 | nvgpu package | `nvidia-tegra-nvgpu/` (OE4T `patches-r36.5`) | `nvidia-tegra-nvgpu-r39/` (NVIDIA gitlab, tag `jetson_39.2.1`) |
 | Installer image | `custom-installer:<talos>-<kernel>-nvgpu5.13.0-drm-noshim` | `custom-installer-jp7:<talos>-<kernel>-nvgpu39.2.1-jp7-2` |
@@ -21,27 +24,25 @@ kernel faults, and the node cold-booted cleanly after a power loss. CUDA 13 *con
 | Userspace libraries | downloaded on the node (`t234` apt) | downloaded on the node (`som` apt, `manifests/gpu/cdi-setup.yaml`) |
 | Board firmware (QSPI) | JetPack 6 (also ran on r39.2.0) | JetPack 7 (r39.2.2, earlier r39.2.0) or JetPack 6 (r36.5); all tested on Orin NX and AGX Orin, see [Firmware and image combinations](#firmware-and-image-combinations) |
 
-The kernel, the in-tree modules (`kernel-modules-clang`) and the base installer are shared by both lines. The r39
-build reuses them when they are already in the registry.
+The r39 build makes the kernel, the in-tree modules (`kernel-modules-clang`) and the base installer
+(`custom-installer:<talos>-<kernel>`) itself. Before, the r36 build made them and r39 reused them.
 
 ## Using it
 
 ```bash
-# CI: a release (tag push, or the auto-tag dispatch after a Talos bump) builds both lines in one run:
-#     r36 first, then r39, which reuses the shared kernel / kernel-modules-clang / base installer.
-#     "Build USB Image" -> jetpack = both (default) | r36 | r39 builds one or both by hand;
-#     "Build Extensions" builds a single line (jetpack = r39 | r36).
-# local: make build-extensions (r39), JETPACK=r36 make build-extensions
+# CI: a release (tag push, or the auto-tag dispatch after a Talos bump) builds the image;
+#     "Build USB Image" and "Build Extensions" run it by hand.
+# local: make build-extensions
 ```
 
-Each line publishes its installer to its own repository, so the two never share a tag: r36 keeps
-`custom-installer`, r39 goes to `custom-installer-jp7`. The release notes list both images.
+The installer goes to its own repository, `custom-installer-jp7`. The old r36 installers stay in
+`custom-installer`, so an r36 node is never moved to r39 by accident.
 
 Besides the compound tag (`<talos>-<kernel>-nvgpu<nvgpu>`) every full installer also gets the plain Talos version as an
 alias tag in its own repository, for example `custom-installer-jp7:v1.14.2`. Upgrade controllers such as
 [tuppr](https://github.com/home-operations/tuppr) take the node's current install image, swap the tag for the target
-Talos version and verify the node against that version, so a node can follow its line with
-`image: ghcr.io/<owner>/custom-installer-jp7:<talos>` and never cross to the other line. The alias is mutable (the latest
+Talos version and verify the node against that version, so a node can follow the r39 builds with
+`image: ghcr.io/<owner>/custom-installer-jp7:<talos>`. The alias is mutable (the latest
 build of that Talos version); the compound tag stays the build's identity.
 
 On the node: install the r39 installer image with `manifests/talos/machine-patch.yaml` and apply
@@ -373,7 +374,7 @@ Test files: `~/.local/share/jetson-test/drafts/tegra-toolkit-test/`.
 ### NVIDIA's device plugin as the default (test 2026-12-04)
 
 The r39 line now uses NVIDIA's tools for the GPU in Kubernetes. The own device plugin and the own CDI spec
-are gone from this line. They stay for r36 (`device-plugin-r36.yaml`, `cdi-setup-r36.yaml`).
+are gone from this line. (They stayed for r36 at first; the r36 line was dropped afterwards.)
 
 - `manifests/gpu/cdi-setup.yaml` builds the driver root `/var/lib/nvidia-tegra-csvroot` in the JetPack layout.
   It unpacks six debs of Jetson Linux 39.2.1 from NVIDIA's apt repository (version and SHA-256 pinned):
@@ -561,7 +562,8 @@ two runs each:
 - The r36 CDI setup syncs the GPU firmware into `/var/fw-fresh` on every start and points `firmware_class.path`
   there. The r39 setup deletes that copy, so after a switch to r39 the kernel uses the firmware of the image.
 
-Switching lines on a running node: scale GPU workloads to 0, delete the `nvidia-cdi-setup` DaemonSet, stage the
+Switching lines on a running node (how I moved the test boards between r36 and r39; only the way to r39 is
+relevant now): scale GPU workloads to 0, delete the `nvidia-cdi-setup` DaemonSet, stage the
 machine config with the other line's module list and installer (`talosctl apply-config --mode=staged -f <full
 config>`; JSON 6902 patches are rejected for a multi-document config, and a strategic merge patch would append to
 the module list rather than replace it), run `talosctl upgrade --image <other installer>`, then apply the other
@@ -662,10 +664,6 @@ matches the one in pkgs.
   DaemonSet points `firmware_class.path` at the r36 GA10B firmware in `/var/fw-fresh`, which is the hard-reset
   case described under "Userspace and firmware". After the upgrade apply `manifests/gpu/cdi-setup.yaml`: it
   deletes `/var/fw-fresh` and installs the r39 userspace libraries, then start the workloads again.
-- **One JetPack line per cluster.** `cdi-setup.yaml` uses the same names as `cdi-setup-r36.yaml` (namespace
-  `nvidia-system`, ConfigMap `nvidia-cdi-setup-scripts`, DaemonSet `nvidia-cdi-setup`, host directory
-  `/var/lib/nvidia-tegra-libs`), so applying one replaces the other. A cluster runs one line at a time, and the CDI
-  manifest must match it: nothing stops the r39 DaemonSet from landing on an r36 node.
 
 ## CI
 
@@ -673,7 +671,7 @@ matches the one in pkgs.
 |---|---|
 | `validate-r39-build.yaml` | package build against the Talos kernel: fast compile check, then the full BuildKit job; checks the `.ko` files, signatures, vermagic and paths. About 85 min, needs the signing key secrets |
 | `check-r39-userspace.yaml` | library download and closure check, firmware assembly (about 2 min, weekly) |
-| `build-extensions.yaml` / `release.yaml` | `jetpack` input; r39 reuses the shared kernel images |
+| `build-extensions.yaml` / `release.yaml` | kernel, `kernel-modules-clang`, base installer, nvgpu and firmware extensions, UKI, USB image and installer |
 
 ## Not covered
 

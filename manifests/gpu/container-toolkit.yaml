@@ -1,5 +1,5 @@
 ---
-# nvidia-container-toolkit (JetPack r39 / JetPack 7.2, default line) — installs NVIDIA's CDI hook
+# nvidia-container-toolkit (JetPack r39 / JetPack 7.2) — installs NVIDIA's CDI hook
 #
 # NVIDIA's container-toolkit image, used only as an installer. It copies the toolkit binaries to
 # /var/lib/nvidia/toolkit on the host. Among them is nvidia-cdi-hook, a real ELF binary since

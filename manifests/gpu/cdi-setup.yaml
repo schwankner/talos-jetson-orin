@@ -1,5 +1,5 @@
 ---
-# nvidia-cdi-setup (JetPack r39 / JetPack 7.2, default line) — driver root for NVIDIA's device plugin
+# nvidia-cdi-setup (JetPack r39 / JetPack 7.2) — driver root for NVIDIA's device plugin
 #
 # NVIDIA's own tools do the GPU work on this line (see docs/jetpack7.md):
 #   - manifests/gpu/container-toolkit.yaml installs nvidia-cdi-hook (needs the siderolabs glibc
@@ -27,8 +27,7 @@
 # The GA10B firmware is not handled here: the nvidia-firmware-ext extension puts it in
 # /usr/lib/firmware/nvidia/ga10b, where the kernel finds it on its default search path.
 #
-# Apply (JetPack r39 image only; do not apply together with the r36 manifest), together with the
-# toolkit and the device plugin:
+# Apply (JetPack r39 image) together with the toolkit and the device plugin:
 #   kubectl apply -f manifests/gpu/cdi-setup.yaml \
 #                 -f manifests/gpu/container-toolkit.yaml \
 #                 -f manifests/gpu/device-plugin.yaml

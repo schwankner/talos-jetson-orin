@@ -13,22 +13,10 @@ name: Build Extensions
 
 on:
   workflow_dispatch:
-    inputs:
-      jetpack:
-        description: JetPack line to build (r36 = JetPack 6.x, r39 = JetPack 7.2, see docs/jetpack7.md)
-        type: choice
-        options: [r39, r36]
-        default: r39
   workflow_call:   # allow release.yaml to call this as a reusable workflow
-    inputs:
-      jetpack:
-        type: string
-        default: r39
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-  # picked up by scripts/common.sh (nvgpu package directory, versions, image tags)
-  JETPACK: ${{ inputs.jetpack || 'r39' }}
 
 jobs:
   build-extensions:
@@ -57,15 +45,12 @@ jobs:
           NVGPU_IMAGE="ghcr.io/${{ github.repository_owner }}/nvidia-tegra-nvgpu:${NVGPU_VERSION}-${KERNEL_VERSION}-talos"
           KM_IMAGE="ghcr.io/${{ github.repository_owner }}/kernel-modules-clang:${KERNEL_MODULES_VERSION}-${KERNEL_VERSION}-talos"
           INSTALLER_IMAGE="ghcr.io/${{ github.repository_owner }}/${INSTALLER_REPO}:${TALOS_VERSION}-${KERNEL_VERSION}-nvgpu${NVGPU_VERSION}"
-          FW_IMAGE="ghcr.io/${{ github.repository_owner }}/nvidia-firmware-ext:${FIRMWARE_EXT_TAG}"
           NVGPU_EXISTS=false
           KM_EXISTS=false
           INSTALLER_EXISTS=false
-          FW_EXISTS=false
           docker manifest inspect "${NVGPU_IMAGE}"     >/dev/null 2>&1 && NVGPU_EXISTS=true     || true
           docker manifest inspect "${KM_IMAGE}"        >/dev/null 2>&1 && KM_EXISTS=true        || true
           docker manifest inspect "${INSTALLER_IMAGE}" >/dev/null 2>&1 && INSTALLER_EXISTS=true || true
-          docker manifest inspect "${FW_IMAGE}"        >/dev/null 2>&1 && FW_EXISTS=true        || true
           # All three must exist — custom-installer is built together with extensions and is
           # required by the build-usb job. Skipping the build when installer is missing would
           # cause the downstream UKI assembly to fail with a pull error.
@@ -77,14 +62,6 @@ jobs:
             ${NVGPU_EXISTS}     || echo "Will build: ${NVGPU_IMAGE}"
             ${KM_EXISTS}        || echo "Will build: ${KM_IMAGE}"
             ${INSTALLER_EXISTS} || echo "Will build: ${INSTALLER_IMAGE}"
-          fi
-          # firmware is independent — track separately
-          if ${FW_EXISTS}; then
-            echo "skip_fw=true" >> "$GITHUB_OUTPUT"
-            echo "✓ nvidia-firmware-ext:${FIRMWARE_EXT_TAG} already in ghcr.io — skipping firmware build"
-          else
-            echo "skip_fw=false" >> "$GITHUB_OUTPUT"
-            echo "Will build: ${FW_IMAGE}"
           fi
 
       - name: Set up Docker Buildx (named talos-builder for script compatibility)
@@ -119,7 +96,7 @@ jobs:
           # whole directory: pkg.yaml plus patches/ (applied from /pkg inside the build)
           mkdir -p "/tmp/talos-pkgs/${NVGPU_PKG}"
           cp -r "${GITHUB_WORKSPACE}/${NVGPU_PKG}/." "/tmp/talos-pkgs/${NVGPU_PKG}/"
-          echo "✓ ${NVGPU_PKG}/ injected (JetPack ${JETPACK}): $(find "/tmp/talos-pkgs/${NVGPU_PKG}/patches" -name '*.patch' | wc -l) patches"
+          echo "✓ ${NVGPU_PKG}/ injected: $(find "/tmp/talos-pkgs/${NVGPU_PKG}/patches" -name '*.patch' | wc -l) patches"
 
           mkdir -p /tmp/talos-pkgs/kernel-modules-clang
           cp "${GITHUB_WORKSPACE}/kernel-modules-clang/pkg.yaml" \
@@ -141,7 +118,6 @@ jobs:
         run: make build-extensions
         timeout-minutes: 360
         env:
-          SKIP_KERNEL_CACHE_EXPORT: ${{ env.JETPACK == 'r39' && '1' || '0' }}
           REGISTRY: ghcr.io/${{ github.repository_owner }}
           REGISTRY_DOCKER: ghcr.io/${{ github.repository_owner }}
           # BuildKit registry cache (mode=max): caches ALL intermediate layers
@@ -150,12 +126,11 @@ jobs:
           CACHE_REGISTRY: ghcr.io/${{ github.repository_owner }}/build-cache
 
       - name: Build + push the r39 firmware extension to ghcr.io
-        # JetPack r39 only. The GA10B firmware comes from the nvidia-l4t-firmware deb in NVIDIA's
+        # The GA10B firmware comes from the nvidia-l4t-firmware deb in NVIDIA's
         # apt repository (component "som" of r39.2), packaged by scripts/build-r39-firmware.sh
         # into nvidia-firmware-ext:<r39 tag>. The userspace libraries are downloaded on the node
         # by manifests/gpu/cdi-setup.yaml. Independent of the kernel build; skipped when the
         # tag is already in ghcr.io.
-        if: env.JETPACK == 'r39'
         env:
           REGISTRY_DOCKER: ghcr.io/${{ github.repository_owner }}
           PUSH: '1'
@@ -168,101 +143,3 @@ jobs:
           fi
           scripts/build-r39-firmware.sh
         timeout-minutes: 30
-
-      - name: Build + push nvidia-firmware-ext to ghcr.io
-        # Independent of the kernel build — only runs when the tag is not yet in ghcr.io.
-        # Sources GA10B firmware from the NVIDIA L4T r36 (JetPack 6.2) apt repository.
-        # JetPack r39: the firmware comes from the "som" component (previous step), not from this
-        # apt repository (no t234 component any more), so this step must not publish r36
-        # firmware under the r39 tag.
-        if: steps.check_cache.outputs.skip_fw != 'true' && env.JETPACK != 'r39'
-        env:
-          REGISTRY_DOCKER: ghcr.io/${{ github.repository_owner }}
-        run: |
-          source scripts/common.sh
-          echo "=== nvidia-firmware-ext:${FIRMWARE_EXT_TAG} build ==="
-
-          # ── Download nvidia-l4t-firmware .deb from NVIDIA CDN ─────────────────
-          # Parse the apt package index to find the exact .deb URL (no sudo needed).
-          FW_TMP=$(mktemp -d)
-          trap 'rm -rf "${FW_TMP}"' EXIT
-
-          # nvidia-l4t-firmware can be in the 'common' or board-specific 't234' repo.
-          # The distribution name is the full minor version (r36.5), not just r36.
-          # Search both repos × common dist names and fall back to linux-firmware.
-          DEB_FILE="${FW_TMP}/nvidia-l4t-firmware.deb"
-          PKG_PATH=""
-          BASE_URL=""
-
-          for REPO in common t234; do
-            for DIST in r36.5 r36.5.0 r36.4.3 r36; do
-              INDEX_URL="https://repo.download.nvidia.com/jetson/${REPO}/dists/${DIST}/main/binary-arm64/Packages.gz"
-              HTTP_CODE=$(curl -o /dev/null -s -w "%{http_code}" --max-time 10 "${INDEX_URL}")
-              echo "  ${REPO}/${DIST}: HTTP ${HTTP_CODE}"
-              if [[ "${HTTP_CODE}" == "200" ]]; then
-                # Download and inspect
-                curl -fsSL --max-time 30 "${INDEX_URL}" 2>/dev/null \
-                  | gunzip 2>/dev/null > "${FW_TMP}/Packages-${REPO}-${DIST}" || true
-                # Debug: show available firmware packages
-                echo "    firmware pkgs: $(grep '^Package:.*firmware' "${FW_TMP}/Packages-${REPO}-${DIST}" | head -5 || echo none)"
-                if grep -q "^Package: nvidia-l4t-firmware$" "${FW_TMP}/Packages-${REPO}-${DIST}"; then
-                  PKG_PATH=$(awk '/^Package: nvidia-l4t-firmware$/{found=1} found && /^Filename:/{print $2; exit}' \
-                    "${FW_TMP}/Packages-${REPO}-${DIST}")
-                  BASE_URL="https://repo.download.nvidia.com/jetson/${REPO}"
-                  echo "  ✓ Found nvidia-l4t-firmware in ${REPO}/${DIST}: ${PKG_PATH}"
-                  break 2
-                fi
-              fi
-            done
-          done
-
-          if [[ -n "${PKG_PATH}" ]]; then
-            curl -fsSL "${BASE_URL}/${PKG_PATH}" -o "${DEB_FILE}"
-            echo "Downloaded from NVIDIA CDN: $(du -h ${DEB_FILE} | cut -f1)"
-          else
-            # Fallback: linux-firmware (upstream kernel.org tree includes GA10B files)
-            # Files land at usr/lib/firmware/nvidia/ga10b/ — remap to ga10b/
-            echo "⚠ NVIDIA CDN package not found — falling back to linux-firmware"
-            (cd "${FW_TMP}" && apt-get download linux-firmware 2>&1 | tail -3)
-            DEB_FILE=$(ls "${FW_TMP}"/linux-firmware_*.deb 2>/dev/null | head -1)
-            [[ -f "${DEB_FILE}" ]] || { echo "ERROR: linux-firmware download failed"; exit 1; }
-            echo "Downloaded linux-firmware: $(du -h ${DEB_FILE} | cut -f1)"
-          fi
-
-          # ── Extract firmware files ──────────────────────────────────────────────
-          dpkg-deb --extract "${DEB_FILE}" "${FW_TMP}/pkg/"
-
-          echo "Extracted package tree (all dirs):"
-          find "${FW_TMP}/pkg" -type d | sort
-
-          # Find ga10b/ directory at any depth — L4T may use /lib/firmware/ or
-          # /usr/lib/firmware/, with or without a 'nvidia/' prefix.
-          GA10B_SRC=$(find "${FW_TMP}/pkg" -type d -name "ga10b" | head -1)
-          if [[ -z "${GA10B_SRC}" ]]; then
-            echo "ERROR: no ga10b/ directory found in package"
-            echo "All .bin files in package:"
-            find "${FW_TMP}/pkg" -name "*.bin" | sort
-            exit 1
-          fi
-          echo "GA10B firmware source: ${GA10B_SRC}"
-          ls -la "${GA10B_SRC}/"
-
-          # ── Build OCI extension ─────────────────────────────────────────────────
-          EXT_DIR=$(mktemp -d)
-          mkdir -p "${EXT_DIR}/rootfs/usr/lib/firmware"
-          cp -r "${GA10B_SRC}" "${EXT_DIR}/rootfs/usr/lib/firmware/ga10b"
-
-          # Use printf to avoid YAML-indentation contaminating the file contents
-          printf 'version: v1alpha1\nmetadata:\n  name: nvidia-firmware-ext\n  version: %s\n  author: custom-build\n  description: NVIDIA GA10B firmware from JetPack r36.5 (pmu_pkc_prod_sig.bin + friends)\n  compatibility:\n    talos:\n      version: ">= 1.12.6"\n' \
-            "${FIRMWARE_EXT_TAG}" > "${EXT_DIR}/manifest.yaml"
-
-          printf 'FROM scratch\nCOPY manifest.yaml /manifest.yaml\nCOPY rootfs /rootfs\n' \
-            > "${EXT_DIR}/Dockerfile"
-
-          docker buildx build \
-            --platform linux/arm64 \
-            -t "${REGISTRY_DOCKER}/nvidia-firmware-ext:${FIRMWARE_EXT_TAG}" \
-            --push \
-            "${EXT_DIR}/"
-
-          echo "✓ nvidia-firmware-ext:${FIRMWARE_EXT_TAG} pushed to ghcr.io"
