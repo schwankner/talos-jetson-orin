@@ -184,6 +184,171 @@ Pitfalls found on the way:
 Side finding: `libnvidia-ptxjitcompiler.so.595.71.05` from `cuda-compat-13-2` (what `cdi-setup.yaml` installs) and
 `.so.595.113` from `nvidia-l4t-3d-core` have the same size (32,367,296 bytes) but different SHA-256 sums.
 
+### Sharing the GPU between pods: time-slicing in Tegra mode (test 2026-12-04)
+
+Background: issue #95 asks for a way to give the one Orin GPU to several pods. The own `jetson-device-plugin`
+announces only one device. NVIDIA's plugin has time-slicing, and the source of v0.20.2 applies it in Tegra mode too
+(`internal/rm/tegra_manager.go` calls `updateDeviceMapWithReplicas`, and `server.go` strips the replica suffix
+before it looks up the CDI device, so every replica gets the same CDI device).
+
+Test on the AGX Orin 64 GB (Talos v1.14.7, r39.2.2 firmware): the setup of the CSV test above, with this plugin
+config instead of the resource rename:
+
+```yaml
+version: v1
+sharing:
+  timeSlicing:
+    resources:
+    - name: nvidia.com/gpu
+      replicas: 2
+```
+
+Result: **it works.** The node shows `nvidia.com/gpu: 2`. Three pods with `nvidia.com/gpu: 1` each ran a CUDA
+context for 45 s (PTX kernel, `cuLaunchKernel` in a loop, results checked):
+
+| Pod | Start (UTC) | End (UTC) | Kernel launches | Results |
+|---|---|---|---|---|
+| share-a | 09:02:40 | 09:03:25 | 213,600 | OK |
+| share-b | 09:02:40 | 09:03:25 | 213,700 | OK |
+| share-c | 09:03:28 | 09:04:13 | 454,500 | OK |
+
+share-a and share-b ran at the same time on the GPU. share-c stayed `Pending` ("Insufficient nvidia.com/gpu") and
+started when the first two ended. Running alone, share-c got about as many launches (454,500) as share-a and
+share-b together (427,300), so time-slicing splits the GPU without a big loss. There is no memory or compute
+isolation between the pods.
+
+Not tested: a full node reboot with the time-slicing config, and more than two replicas. Test files:
+`cudashare.py`, `sharepods.yaml` and `plugin-ts.yaml` in `~/.local/share/jetson-test/drafts/tegra-csv-test/`.
+
+### NVIDIA's CDI hooks on Talos (quick test 2026-12-04)
+
+The tests above disabled all CDI hooks, so every GPU pod needed `LD_LIBRARY_PATH`. On JetPack the hooks do this
+job: `create-symlinks` makes the SONAME links and `update-ldcache` adds the NVIDIA folders to the ld cache of the
+container. The question was whether the hooks work on Talos when they get a glibc.
+
+Setup on the AGX Orin, without a reboot and without a new image:
+
+- `nvidia-cdi-hook` 1.19.1 from `nvidia-container-toolkit-base`, with glibc 2.41 (Debian trixie) next to it in
+  `/var/lib/nvidia-hook`. `patchelf` points the binary at that glibc. The order matters for this Go binary:
+  `--set-rpath` first, then `--set-interpreter`. Both in one call, or the other way round, gives a binary that
+  crashes with a segmentation fault.
+- Plugin flags as in the time-slicing test, but without `--cdi-disable-hooks=all` and with
+  `--nvidia-cdi-hook-path=/var/lib/nvidia-hook/nvidia-cdi-hook`.
+- Driver root with real symlinks for `libcuda.so.1` and `libnvidia-ptxjitcompiler.so.1`, as `sym` rows in the CSV
+  files. No regular files under the SONAMEs any more.
+- Test pods without `LD_LIBRARY_PATH`.
+
+The CDI spec of the plugin then has four hooks: two `create-symlinks`, `enable-cuda-compat` and `update-ldcache`.
+The first three ran on Talos without changes. `update-ldcache` failed:
+
+```
+error mounting host ldconfig: error reading host ldconfig: stat /sbin/ldconfig: no such file or directory
+```
+
+Since toolkit 1.18 the hook mounts the `ldconfig` of the **host** into the container and runs it there. The default path is
+`/sbin/ldconfig`. The hook has an `--ldconfig-path` option, but the device plugin v0.20.2 has no flag for it (the
+vendored `nvcdi.WithLdconfigPath` is not wired up). For the test I put the static `ldconfig` of glibc 2.41 in
+`/var/lib/nvidia-hook` and added `--ldconfig-path /var/lib/nvidia-hook/ldconfig` to the generated spec by hand.
+
+Result: **it works.** Three pods with `nvidia.com/gpu: 1` and 2 time-slicing replicas, no `LD_LIBRARY_PATH`:
+
+| Pod | Start (UTC) | End (UTC) | Kernel launches | Results |
+|---|---|---|---|---|
+| hook-a | 11:08:44 | 11:09:14 | 143,200 | OK |
+| hook-b | 11:08:44 | 11:09:14 | 143,200 | OK |
+| hook-c | 11:09:16 | 11:09:46 | 304,100 | OK |
+
+In the pods, `ldconfig -p` lists `libcuda.so.1`, `libnvidia-ptxjitcompiler.so.1`, `libnvidia-ml.so.1` and
+`libnvidia-rmapi-tegra.so.595.113`. The SONAME links were made by the hook, and the PTX JIT works through them.
+
+What a clean setup needs instead of the test hacks (first checked against the sources, then tested on hardware,
+see the next section):
+
+1. **glibc on the host:** the siderolabs `glibc` extension (`misc/glibc`, arm64, Talos >= 1.9). It installs
+   glibc under `/usr/local` and links `/usr/lib/ld-linux-aarch64.so.1` and `/usr/bin/ldconfig`. On Talos `/lib`
+   points to `usr/lib` and `/sbin` points to `usr/bin`. So the standard loader path `/lib/ld-linux-aarch64.so.1`
+   and the hook's default `/sbin/ldconfig` both exist. No `patchelf`, and no ldconfig option in the plugin needed.
+   The `/usr/local` prefix of this `ldconfig` does not matter, because the hook calls it with
+   `-f /etc/ld.so.conf -C /etc/ld.so.cache` and writes the search paths of the container into a drop-in file.
+2. **The hook binary on the host:** NVIDIA's toolkit container (`nvcr.io/nvidia/k8s/container-toolkit`)
+   installs it, the same way the GPU Operator does on Talos (`toolkit.installDir=/var/lib/nvidia`, NRI mode,
+   see the siderolabs `nvidia-container-toolkit` README). Up to toolkit v1.19.x the installer put a `#! /bin/sh`
+   wrapper in front of `nvidia-cdi-hook`, and Talos has no shell. A siderolabs developer removed that wrapper
+   upstream (commit `f39ece5`, "feat: drop `nvidia-cdi-hook` shell shim"). It is in v1.20.0 (2026-08-13) and
+   later, so v1.20.x installs the real binary. The device plugin gets its path with `--nvidia-cdi-hook-path`
+   or `NVIDIA_CDI_HOOK_PATH`.
+
+Side effect seen in the test: with `--driver-root-ctr-path=/driver-root` the spec has a second
+`create-symlinks` hook that makes the same links under `/driver-root` inside the container. It did no harm.
+
+Test files: `~/.local/share/jetson-test/drafts/tegra-hook-test/`.
+
+### The clean path on hardware: glibc extension + toolkit container (test 2026-12-04)
+
+This test uses only NVIDIA's and siderolabs' parts for the hooks. No `patchelf`, no own glibc, no edits in the
+generated CDI spec.
+
+Image: I built an installer for the AGX Orin with the imager. It has the same extensions as before
+(`kernel-modules-clang` 1.3.0, `nvidia-tegra-nvgpu` 39.2.1-jp7-2, `nvidia-firmware-ext` r39-v2) plus
+`ghcr.io/siderolabs/glibc:2.44`. That is the glibc version siderolabs lists for Talos v1.14.7. For the test I
+used the tag. The tag moves, though: Image Factory pins `2.44@sha256:3ae2390f...` for v1.14.7, while the tag
+pointed to a newer build. (I first thought this digest was gone from ghcr. That error came from the registry
+credentials in the imager, see the notes below.) The release build takes the pinned digest from Image Factory.
+After the upgrade:
+
+- `/usr/bin/ldconfig` -> `/usr/local/sbin/ldconfig`
+- `/usr/lib/ld-linux-aarch64.so.1` -> `/usr/local/lib/ld-linux-aarch64.so.1`
+- `/etc/ld.so.conf` contains `/usr/local/lib`
+- GPU and Ollama work as before (CUDA, compute 8.7, 61.1 GiB). The `glibc` extension changes nothing for them.
+
+Toolkit: `nvcr.io/nvidia/k8s/container-toolkit:v1.20.2` as a DaemonSet, only as installer:
+
+```yaml
+env:
+- {name: NO_RUNTIME_CONFIG, value: "true"}        # do not touch the containerd config
+- {name: TOOLKIT_INSTALL_DIR, value: /var/lib/nvidia}
+- {name: NVIDIA_CONTAINER_RUNTIME_RUNTIMES, value: runc}
+```
+
+It installs to `/var/lib/nvidia/toolkit`. `nvidia-cdi-hook` there is the real binary (ELF, interpreter
+`/lib/ld-linux-aarch64.so.1`), no shell wrapper. The other tools (`nvidia-ctk`, `nvidia-container-runtime`, ...)
+still have `#! /bin/sh` wrappers, but the device plugin only needs the hook.
+
+Device plugin: as in the quick test, but with `--nvidia-cdi-hook-path=/var/lib/nvidia/toolkit/nvidia-cdi-hook`.
+The generated spec has the same four hooks, and `update-ldcache` has no `--ldconfig-path`. It finds
+`/sbin/ldconfig` from the `glibc` extension.
+
+Result: **it works.** Three pods with `nvidia.com/gpu: 1` and 2 time-slicing replicas, no `LD_LIBRARY_PATH`:
+
+| Pod | Start (UTC) | End (UTC) | Kernel launches | Results |
+|---|---|---|---|---|
+| hook-a | 13:13:58 | 13:14:28 | 142,400 | OK |
+| hook-b | 13:13:58 | 13:14:28 | 142,400 | OK |
+| hook-c | 13:14:31 | 13:15:01 | 304,700 | OK |
+
+`ldconfig -p` in the pods shows the same libraries as in the quick test.
+
+So NVIDIA's device plugin with time-slicing runs on Talos with these parts:
+
+- siderolabs `glibc` extension (in the image)
+- NVIDIA toolkit container >= v1.20.0 (installs the hook)
+- NVIDIA device plugin v0.20.2 in Tegra CSV mode
+
+Own parts that are still needed: the L4T libraries on the host and the CSV driver root
+(`/var/lib/nvidia-tegra-csvroot`).
+
+Not tested yet: a reboot with this setup, and more than 2 replicas.
+
+Notes:
+
+- `talosctl upgrade --image <repo>:<tag>@sha256:...` pulls the image but then fails with
+  `installer image ... not found in containerd store`. The tag alone works.
+- In the imager, my podman credentials for ghcr caused `BLOB_UNKNOWN` for the public base installer. Without
+  credentials the private `kernel-modules-clang` extension was not found. I passed that extension as a local
+  `tarballPath` (a flattened `podman export`) and ran the imager without credentials.
+
+Test files: `~/.local/share/jetson-test/drafts/tegra-toolkit-test/`.
+
 ## Flashing the board (JetPack 7 firmware)
 
 The device tree comes from the board's SPI flash, not from the Talos image, so the QSPI firmware has to be
