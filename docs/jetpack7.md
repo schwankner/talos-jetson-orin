@@ -290,8 +290,11 @@ generated CDI spec.
 
 Image: I built an installer for the AGX Orin with the imager. It has the same extensions as before
 (`kernel-modules-clang` 1.3.0, `nvidia-tegra-nvgpu` 39.2.1-jp7-2, `nvidia-firmware-ext` r39-v2) plus
-`ghcr.io/siderolabs/glibc:2.44`. That is the glibc version siderolabs lists for Talos v1.14.7. The digest pinned
-in the v1.14.7 `image-digests` is gone from ghcr, so I used the tag. After the upgrade:
+`ghcr.io/siderolabs/glibc:2.44`. That is the glibc version siderolabs lists for Talos v1.14.7. For the test I
+used the tag. The tag moves, though: Image Factory pins `2.44@sha256:3ae2390f...` for v1.14.7, while the tag
+pointed to a newer build. (I first thought this digest was gone from ghcr. That error came from the registry
+credentials in the imager, see the notes below.) The release build takes the pinned digest from Image Factory.
+After the upgrade:
 
 - `/usr/bin/ldconfig` -> `/usr/local/sbin/ldconfig`
 - `/usr/lib/ld-linux-aarch64.so.1` -> `/usr/local/lib/ld-linux-aarch64.so.1`
