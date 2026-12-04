@@ -261,12 +261,26 @@ Result: **it works.** Three pods with `nvidia.com/gpu: 1` and 2 time-slicing rep
 In the pods, `ldconfig -p` lists `libcuda.so.1`, `libnvidia-ptxjitcompiler.so.1`, `libnvidia-ml.so.1` and
 `libnvidia-rmapi-tegra.so.595.113`. The SONAME links were made by the hook, and the PTX JIT works through them.
 
-What a clean setup needs instead of the test hacks:
+What a clean setup needs instead of the test hacks (checked against the sources, not yet on hardware):
 
-1. glibc on the host. The siderolabs `glibc` extension (`misc/glibc`, arm64, Talos >= 1.9) provides it, with
-   `ldconfig` at `/usr/local/sbin/ldconfig` and `/usr/bin/ldconfig`, not at `/sbin/ldconfig`.
-2. The `nvidia-cdi-hook` binary on the host.
-3. A way to give the device plugin the `ldconfig` path, or `ldconfig` at `/sbin/ldconfig`.
+1. **glibc on the host:** the siderolabs `glibc` extension (`misc/glibc`, arm64, Talos >= 1.9). It installs
+   glibc under `/usr/local` and links `/usr/lib/ld-linux-aarch64.so.1` and `/usr/bin/ldconfig`. On Talos `/lib`
+   points to `usr/lib` and `/sbin` points to `usr/bin`. So the standard loader path `/lib/ld-linux-aarch64.so.1`
+   and the hook's default `/sbin/ldconfig` both exist. No `patchelf`, and no ldconfig option in the plugin needed.
+   The `/usr/local` prefix of this `ldconfig` does not matter, because the hook calls it with
+   `-f /etc/ld.so.conf -C /etc/ld.so.cache` and writes the search paths of the container into a drop-in file.
+2. **The hook binary on the host:** NVIDIA's toolkit container (`nvcr.io/nvidia/k8s/container-toolkit`)
+   installs it, the same way the GPU Operator does on Talos (`toolkit.installDir=/var/lib/nvidia`, NRI mode,
+   see the siderolabs `nvidia-container-toolkit` README). Up to toolkit v1.19.x the installer put a `#! /bin/sh`
+   wrapper in front of `nvidia-cdi-hook`, and Talos has no shell. A siderolabs developer removed that wrapper
+   upstream (commit `f39ece5`, "feat: drop `nvidia-cdi-hook` shell shim"). It is in v1.20.0 (2026-08-13) and
+   later, so v1.20.x installs the real binary. The device plugin gets its path with `--nvidia-cdi-hook-path`
+   or `NVIDIA_CDI_HOOK_PATH`.
+
+Side effect seen in the test: with `--driver-root-ctr-path=/driver-root` the spec has a second
+`create-symlinks` hook that makes the same links under `/driver-root` inside the container. It did no harm.
+
+Still to test on hardware: an image with the `glibc` extension, and the toolkit container v1.20.x on a Jetson.
 
 Test files: `~/.local/share/jetson-test/drafts/tegra-hook-test/`.
 
