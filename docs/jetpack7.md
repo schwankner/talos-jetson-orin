@@ -418,8 +418,9 @@ Two things I hit on the way that are not caused by the plugin:
 - The `pull-model` init container of `ollama-agx.yaml` failed: the Ollama registry now asks for a newer Ollama
   to pull `qwen3.6:35b` (`412 ... requires a newer version of Ollama`). The model was already on the volume, so a
   failed pull is no longer fatal when `ollama show` finds the model.
-- vLLM was not tested: there is no complete model on the AGX. `/var/lib/vllm-agx/hf` has 93 GB, but these are
-  Xet chunk caches; the snapshot links to the `.safetensors` files point to nothing.
+- vLLM was not tested in this first round: there was no complete model on the AGX. `/var/lib/vllm-agx/hf` has
+  93 GB, but these are Xet chunk caches; the snapshot links to the `.safetensors` files point to nothing. vLLM was
+  tested later with Qwen4 (next section).
 
 `scripts/check-r39-userspace.sh` (CI) now runs the same init script in a privileged container of the same
 image and checks the CSV files, `l4t.csv`, `libcuda` and the closure of the libraries CUDA and NVML load.
@@ -441,6 +442,34 @@ driver=13.2`, 61.1 GiB). Same benchmark as above:
 `qwen4:latest` is Qwen4-35B-A3B in Q4_K_M (36 GB download). Despite the name it has 56.4B parameters
 (mixture of experts, about 3B active). With the default context of 262144 tokens Ollama reports 22,233 MiB
 for it, and it runs 100 % on the GPU. Prompt processing was about 125 tok/s.
+
+#### vLLM with Qwen4 (test 2026-12-04)
+
+Same setup. The Jetson vLLM image of NVIDIA AI IOT (`latest-jetson-orin`, April 2026) is too old for Qwen4, so I
+used the upstream image `vllm/vllm-openai:qwen4-arm64-cu132` (2026-12-03, CUDA 13.2.1, built for SBSA). The
+official FP8 model is 60 GB and does not fit next to the system in 64 GB, so I took a 4-bit community quant:
+`halt95/Qwen4-35B-A3B-W4A16-Merlin` (compressed-tensors, 45 GB on disk), tokenizer from `Qwen/Qwen4-35B-A3B`.
+Ollama was scaled to 0 for the test.
+
+```
+vllm serve halt95/Qwen4-35B-A3B-W4A16-Merlin --served-model-name=qwen4 --tokenizer=Qwen/Qwen4-35B-A3B
+  --trust-remote-code --gpu-memory-utilization=0.70 --max-num-seqs=16 --max-model-len=8192
+  --enable-prefix-caching --reasoning-parser=qwen4 --enable-auto-tool-choice --tool-call-parser=qwen4
+  '--engram-config={"disk_offload": true}' '--limit-mm-per-prompt={"image":0,"video":0}'
+```
+
+- vLLM found the GPU through NVIDIA's plugin: `/etc/nv_tegra_release` is not needed any more, NVML from the
+  driver root is enough. No own `LD_LIBRARY_PATH`, no annotation.
+- **Memory:** the first start ended with `CUDA out of memory` during the memory profiling (0.5 GiB free). The
+  weights took only 20.9 GiB, but vLLM keeps Qwen4's PLE embedding tables in host memory by default
+  (`EngramConfig(cpu_offload=True)`). On the Orin host and GPU memory are the same RAM, so this saves nothing.
+  `--engram-config={"disk_offload": true}` reads the rows of these tables from the checkpoint files on the NVMe
+  instead. With that and `--gpu-memory-utilization=0.70` it started: 22.6 GiB KV cache (404,918 tokens), start
+  about 5 minutes (weights 52 s, profiling and warm-up about 4 minutes).
+- **Speed** (256 tokens, `temperature` 0, thinking off): 26.6 tok/s for one request (Ollama: 32.4 tok/s),
+  time to first token 0.24 s. Four requests at the same time: 80.0 tok/s in total, 20.0 tok/s each.
+- Download: the Hugging Face client (`hf`, Xet) stayed at one connection and loaded at about 1.3 MB/s.
+  With `HF_HUB_DISABLE_XET=1` it loaded over plain HTTP, between 3 and 76 MB/s.
 
 ## Flashing the board (JetPack 7 firmware)
 
