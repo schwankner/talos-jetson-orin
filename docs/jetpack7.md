@@ -184,6 +184,42 @@ Pitfalls found on the way:
 Side finding: `libnvidia-ptxjitcompiler.so.595.71.05` from `cuda-compat-13-2` (what `cdi-setup.yaml` installs) and
 `.so.595.113` from `nvidia-l4t-3d-core` have the same size (32,367,296 bytes) but different SHA-256 sums.
 
+### Sharing the GPU between pods: time-slicing in Tegra mode (test 2026-12-04)
+
+Background: issue #95 asks for a way to give the one Orin GPU to several pods. The own `jetson-device-plugin`
+announces only one device. NVIDIA's plugin has time-slicing, and the source of v0.20.2 applies it in Tegra mode too
+(`internal/rm/tegra_manager.go` calls `updateDeviceMapWithReplicas`, and `server.go` strips the replica suffix
+before it looks up the CDI device, so every replica gets the same CDI device).
+
+Test on the AGX Orin 64 GB (Talos v1.14.7, r39.2.2 firmware): the setup of the CSV test above, with this plugin
+config instead of the resource rename:
+
+```yaml
+version: v1
+sharing:
+  timeSlicing:
+    resources:
+    - name: nvidia.com/gpu
+      replicas: 2
+```
+
+Result: **it works.** The node shows `nvidia.com/gpu: 2`. Three pods with `nvidia.com/gpu: 1` each ran a CUDA
+context for 45 s (PTX kernel, `cuLaunchKernel` in a loop, results checked):
+
+| Pod | Start (UTC) | End (UTC) | Kernel launches | Results |
+|---|---|---|---|---|
+| share-a | 09:02:40 | 09:03:25 | 213,600 | OK |
+| share-b | 09:02:40 | 09:03:25 | 213,700 | OK |
+| share-c | 09:03:28 | 09:04:13 | 454,500 | OK |
+
+share-a and share-b ran at the same time on the GPU. share-c stayed `Pending` ("Insufficient nvidia.com/gpu") and
+started when the first two ended. Running alone, share-c got about as many launches (454,500) as share-a and
+share-b together (427,300), so time-slicing splits the GPU without a big loss. There is no memory or compute
+isolation between the pods.
+
+Not tested: a full node reboot with the time-slicing config, and more than two replicas. Test files:
+`cudashare.py`, `sharepods.yaml` and `plugin-ts.yaml` in `~/.local/share/jetson-test/drafts/tegra-csv-test/`.
+
 ## Flashing the board (JetPack 7 firmware)
 
 The device tree comes from the board's SPI flash, not from the Talos image, so the QSPI firmware has to be
