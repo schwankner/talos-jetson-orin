@@ -408,6 +408,22 @@ image and checks the CSV files, `l4t.csv`, `libcuda` and the closure of the libr
 On macOS with podman, unpacking `nvidia-l4t-3d-core` into a bind-mounted host folder fails (absolute symlinks,
 `Permission denied`); in a folder inside the container it works.
 
+#### Ollama 0.40.21 and Qwen4 (test 2026-12-04)
+
+Same setup, NVIDIA's plugin, AGX Orin 64 GB. `ollama-agx.yaml` moves from Ollama 0.20.5 to 0.40.21. The new
+version still picks its JetPack 6 CUDA libraries (`cuda_jetpack6`) and finds the GPU (`compute=8.7
+driver=13.2`, 61.1 GiB). Same benchmark as above:
+
+| Model | Ollama 0.20.5 | Ollama 0.40.21 |
+|---|---|---|
+| qwen3:4b | 37.4 tok/s | 40.0 tok/s |
+| qwen3.6:35b | 25.0 tok/s | 55.0 tok/s |
+| qwen4:latest | — (needs a newer Ollama) | 32.4 tok/s |
+
+`qwen4:latest` is Qwen4-35B-A3B in Q4_K_M (36 GB download). Despite the name it has 56.4B parameters
+(mixture of experts, about 3B active). With the default context of 262144 tokens Ollama reports 22,233 MiB
+for it, and it runs 100 % on the GPU. Prompt processing was about 125 tok/s.
+
 ## Flashing the board (JetPack 7 firmware)
 
 The device tree comes from the board's SPI flash, not from the Talos image, so the QSPI firmware has to be
