@@ -479,6 +479,20 @@ vllm serve halt95/Qwen4-35B-A3B-W4A16-Merlin --served-model-name=qwen4 --tokeniz
 - Download: the Hugging Face client (`hf`, Xet) stayed at one connection and loaded at about 1.3 MB/s.
   With `HF_HUB_DISABLE_XET=1` it loaded over plain HTTP, between 3 and 76 MB/s.
 
+#### Release `v1.14.7-nvgpu39.2.1-jp7-3` on the AGX Orin (test 2026-12-05)
+
+The first release with the `glibc` extension and only the r39 line. I upgraded the AGX Orin 64 GB from my test
+installer (`jp7-2` plus `glibc`) with `talosctl upgrade --image
+ghcr.io/schwankner/custom-installer-jp7:v1.14.7-6.18.65-nvgpu39.2.1-jp7-3`. The manifests stayed as they were.
+
+- The upgrade went through and the node was `Ready` again after a few minutes.
+- Extensions: `nvidia-tegra-nvgpu` `39.2.1-jp7-3-6.18.65-talos`, `kernel-modules-clang` `1.3.0`,
+  `nvidia-firmware-ext` `r39-v2`, `glibc` `2.44`.
+- The three GPU DaemonSets came back by themselves. The node shows `nvidia.com/gpu: 1` (no time-slicing set).
+- Ollama 0.40.21: `qwen3:4b` runs 100 % on the GPU (`compute=8.7 driver=13.2`), 40.3 tok/s (before: 40.0).
+- As after every reboot, one Ollama pod failed once with `UnexpectedAdmissionError` and the next one started.
+  The `jetson-power-mode` pod failed a few times with `services have not yet been read at least once` and then ran.
+
 ## Flashing the board (JetPack 7 firmware)
 
 The device tree comes from the board's SPI flash, not from the Talos image, so the QSPI firmware has to be
