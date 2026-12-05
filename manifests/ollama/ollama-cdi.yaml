@@ -68,6 +68,9 @@ metadata:
   namespace: ollama
 spec:
   replicas: 1
+  # The pod holds the GPU. With one GPU (no time-slicing) a rolling update never starts the new pod.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: ollama

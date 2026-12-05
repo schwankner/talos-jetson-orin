@@ -394,9 +394,9 @@ unversioned symlinks). The plugin logs a warning for each and skips them. It als
 `/etc/nv_tegra_release` is missing: it looks for this file on the host, not in the driver root, and Talos has
 none. CUDA, NVML, Ollama and the PTX JIT do not need it.
 
-I tested this on the AGX Orin only. The Orin NX uses the same image, the same six packages, the same CSV files
-and the same GPU manifests, so I did not test it separately. `ollama-cdi.yaml` (the Ollama manifest for the NX)
-has not run with NVIDIA's plugin yet; its only change is the removed annotation, the same as in `ollama-agx.yaml`.
+I tested this on the AGX Orin first. The Orin NX uses the same image, the same six packages, the same CSV files
+and the same GPU manifests. It was tested later with the `jp7-3` release, including `ollama-cdi.yaml` (see
+[Release `v1.14.7-nvgpu39.2.1-jp7-3`](#release-v1147-nvgpu3921-jp7-3-on-the-agx-orin-and-the-orin-nx-test-2026-12-05)).
 
 Test on the AGX Orin (Talos v1.14.7, image with `glibc` 2.44), applied with `kubectl apply` over the old setup:
 
@@ -479,7 +479,7 @@ vllm serve halt95/Qwen4-35B-A3B-W4A16-Merlin --served-model-name=qwen4 --tokeniz
 - Download: the Hugging Face client (`hf`, Xet) stayed at one connection and loaded at about 1.3 MB/s.
   With `HF_HUB_DISABLE_XET=1` it loaded over plain HTTP, between 3 and 76 MB/s.
 
-#### Release `v1.14.7-nvgpu39.2.1-jp7-3` on the AGX Orin (test 2026-12-05)
+#### Release `v1.14.7-nvgpu39.2.1-jp7-3` on the AGX Orin and the Orin NX (test 2026-12-05)
 
 The first release with the `glibc` extension and only the r39 line. I upgraded the AGX Orin 64 GB from my test
 installer (`jp7-2` plus `glibc`) with `talosctl upgrade --image
@@ -492,6 +492,24 @@ ghcr.io/schwankner/custom-installer-jp7:v1.14.7-6.18.65-nvgpu39.2.1-jp7-3`. The 
 - Ollama 0.40.21: `qwen3:4b` runs 100 % on the GPU (`compute=8.7 driver=13.2`), 40.3 tok/s (before: 40.0).
 - As after every reboot, one Ollama pod failed once with `UnexpectedAdmissionError` and the next one started.
   The `jetson-power-mode` pod failed a few times with `services have not yet been read at least once` and then ran.
+
+**Orin NX 16 GB.** The NX still ran the setup from before #99: my own `jetson-device-plugin`, no container
+toolkit, Ollama 0.20.5 with the `cdi.k8s.io` annotation. This is the setup of users who come from the
+`jp7-2` release, so I switched it the way I describe it for them:
+
+1. `talosctl upgrade` to the `jp7-3` installer. Same extensions as on the AGX, node `Ready` again.
+2. `kubectl apply` of `cdi-setup.yaml`, `container-toolkit.yaml` and `device-plugin.yaml`. The plugin DaemonSet has
+   the same name as before, so NVIDIA's plugin replaced mine. `cdi-setup` removed the old CDI spec
+   `/var/run/cdi/nvidia-jetson.yaml` and the old library directory. Only NVIDIA's spec
+   `k8s.device-plugin.nvidia.com-gpu.json` was left. The node showed `nvidia.com/gpu: 0` for a few seconds, then 1.
+3. `kubectl apply` of `ollama-cdi.yaml` (without the annotation). The new pod stayed `Pending`
+   (`Insufficient nvidia.com/gpu`): the Deployment used the default `RollingUpdate`, and the old pod still held the
+   one GPU. After I deleted the old pod, the new one started. `ollama-cdi.yaml` now uses `strategy: Recreate`,
+   like `ollama-agx.yaml`. With time-slicing off, every GPU Deployment with one replica needs this. After I applied
+   the new manifest, `kubectl rollout restart` worked without help.
+
+Ollama 0.20.5 on the NX, `ollama run --verbose`, three runs each, 100 % on the GPU (`driver=13.2`):
+`qwen2.5:0.5b` 65.4–65.8 tok/s, `qwen3:4b` 16.4 tok/s. That matches the table below (66.0 and 16.6).
 
 ## Flashing the board (JetPack 7 firmware)
 
