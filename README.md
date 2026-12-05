@@ -205,7 +205,7 @@ Three DaemonSets in `nvidia-system`, two of them NVIDIA's own images:
    The DaemonSet also opens the GPU device nodes for the containers and removes files of the old setup.
 2. `nvidia-container-toolkit` ([`container-toolkit.yaml`](manifests/gpu/container-toolkit.yaml)):
    NVIDIA's toolkit image v1.20.2, only used to install `nvidia-cdi-hook` to `/var/lib/nvidia/toolkit`.
-   The hook needs the `glibc` extension, which is part of the r39 image.
+   The hook needs the `glibc` extension. It is part of the image since `39.2.1-jp7-3`.
 3. `nvidia-device-plugin` ([`device-plugin.yaml`](manifests/gpu/device-plugin.yaml)): NVIDIA's
    k8s-device-plugin v0.20.2 in Tegra CSV mode. It reads the CSV files from the driver root, writes the
    CDI spec `/var/run/cdi/k8s.device-plugin.nvidia.com-gpu.json` and registers `nvidia.com/gpu`.
@@ -267,7 +267,7 @@ source scripts/common.sh
 
 **Custom installer image** (for `talosctl upgrade`):
 ```
-ghcr.io/schwankner/custom-installer-jp7:v1.14.7-6.18.65-nvgpu39.2.1-jp7-2
+ghcr.io/schwankner/custom-installer-jp7:v1.14.7-6.18.65-nvgpu39.2.1-jp7-3
 ```
 
 The last r36 (JetPack 6) installer stays at
@@ -318,7 +318,7 @@ The board's QSPI can stay on r36.5 firmware or be flashed to Jetson Linux r39 fi
 | Talos Linux | v1.14.7 |
 | Kubernetes | v1.37.1 |
 | Linux kernel | 6.18.65-talos |
-| nvidia-tegra-nvgpu extension | 39.2.1-jp7-2 |
+| nvidia-tegra-nvgpu extension | 39.2.1-jp7-3 |
 | JetPack libs (userspace) | r39.2.1 |
 | Ollama | 0.20.5 |
 
@@ -379,7 +379,7 @@ This was the root cause before the DRM fix was applied. With the current extensi
 not occur. Verify the correct extension is loaded:
 ```bash
 talosctl get extensions --nodes <jetson-ip> | grep nvgpu
-# Expected: nvidia-tegra-nvgpu  39.2.1-jp7-2-6.18.65-talos
+# Expected: nvidia-tegra-nvgpu  39.2.1-jp7-3-6.18.65-talos
 ```
 
 ### Failed GPU pods after a reboot (`UnexpectedAdmissionError`, `NodeShutdown`)

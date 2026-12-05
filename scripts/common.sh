@@ -77,7 +77,7 @@ if [ -z "${GLIBC_IMAGE}" ]; then
 fi
 
 # ── Extension versions ───────────────────────────────────────────────────────
-NVGPU_VERSION="${NVGPU_VERSION:-39.2.1-jp7-2}"
+NVGPU_VERSION="${NVGPU_VERSION:-39.2.1-jp7-3}"
 FIRMWARE_EXT_TAG="${FIRMWARE_EXT_TAG:-r39-v2}"   # scripts/build-r39-firmware.sh; the userspace libraries
                                                  # are downloaded on the node by manifests/gpu/cdi-setup.yaml
 KERNEL_MODULES_VERSION="${KERNEL_MODULES_VERSION:-1.3.0}"
