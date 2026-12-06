@@ -11,15 +11,16 @@ Run [Talos Linux](https://www.talos.dev/) on any **NVIDIA Jetson Orin** module w
 compute in Kubernetes pods. One USB image boots the entire Orin family (AGX Orin, Orin NX, Orin Nano)
 — all share the T234 SoC, GA10B GPU (SM 8.7), and UEFI boot path.
 
-Tested on **Jetson Orin NX 16 GB** (reComputer J4012) and **Jetson AGX Orin 64 GB** (devkit, P3701-0005).
-GPU inference performance on the Orin NX vs. native JetPack 6.2:
+Tested on **Jetson Orin NX 16 GB** (reComputer J4012) and **Jetson AGX Orin 64 GB** (devkit, P3701-0005),
+both on Jetson Linux r39.2.2 firmware. All layers on the GPU (CUDA 13.2 driver), MAXN power mode, one request:
 
-| Model | Talos (this image) | JetPack 6.2 native | Parity |
-|---|---|---|---|
-| qwen2.5:0.5b | **64.6 tok/s** | 66.5 tok/s | 97% |
-| qwen3:4b | **16.4 tok/s** | 19.5 tok/s | 84% |
+| Board | qwen2.5:0.5b | qwen3:4b | qwen3.6:35b | gemma4:31b | Qwen4-35B-A3B |
+|---|---|---|---|---|---|
+| Orin NX 16 GB (GPU 918 MHz) | **66.0 tok/s** | **16.6 tok/s** | — | — | **22.2 tok/s** (llama.cpp, 1-bit) |
+| AGX Orin 64 GB (GPU 1300.5 MHz) | **144.5 tok/s** | **37.6 tok/s** | **25.7 tok/s** | **7.2 tok/s** | **47.9 tok/s** (vLLM, INT4) |
 
-All layers on GPU (`cuda_jetpack6`, SM 8.7), 15.3 GiB VRAM available, MAXN power mode.
+The first four models run on Ollama 0.20.5 (200 tokens). Qwen4 shows the fastest setup per board, with MTP
+speculative decoding (256 tokens); all variants are in [Benchmarks: Qwen4-35B-A3B](#benchmarks-qwen4-35b-a3b).
 
 ---
 
@@ -61,26 +62,23 @@ No `privileged: true`, no manual `/dev` bind-mounts in pod specs.
 
 ## JetPack 7.2 (Jetson Linux r39)
 
-The image uses **JetPack 7.2** (Jetson Linux r39.2.x, CUDA 13.2). JetPack 7.0 (r38) and 7.1 supported only
-Jetson Thor. 7.2 is the first JetPack 7 release that officially supports Orin: the
+The image uses **JetPack 7.2** (Jetson Linux r39.2.x, CUDA 13.2). The
 [r39.2.1 Developer Guide](https://docs.nvidia.com/jetson/archives/r39.2.1/DeveloperGuide/) lists AGX Orin,
 Orin NX and Orin Nano next to Thor. NVIDIA's support covers its own BSP kernel, not Talos. This project
 builds the GPU modules from NVIDIA's own `jetson_39.2.1` sources for the Talos kernel (6.18).
 
+- **Firmware:** the board needs the Jetson Linux r39.2.2 QSPI firmware, see [Requirements](#requirements).
 - **CUDA 12 apps run too.** For example Ollama's `cuda_jetpack6` backend runs on the r39 driver.
-- **Firmware does not have to match.** The image ran on r36.5, r39.2.0 and r39.2.2 QSPI firmware on the
-  Orin NX and the AGX Orin, all at full speed ([table](docs/jetpack7.md#firmware-and-image-combinations)).
-  Both test boards now run r39.2.2, the newest Jetson Linux release.
-- **The JetPack 6 line (r36) is no longer built.** Its last images stay in the registry
-  (`ghcr.io/schwankner/custom-installer:v1.14.7-6.18.65-nvgpu5.13.0-drm-noshim`). To move a r36 node, see
-  [docs/jetpack7.md](docs/jetpack7.md#firmware-and-image-combinations).
 
 ---
 
 ## Requirements
 
 - Jetson Orin module (AGX Orin, Orin NX 16/8 GB, Orin Nano 8/4 GB)
-- EDK2 UEFI in SPI flash (factory default on all Orin modules)
+- Jetson Linux **r39.2.2** (JetPack 7.2) QSPI firmware on the board. Flash it with NVIDIA's BSP and
+  `l4t_initrd_flash.sh --qspi-only` (without `--qspi-only` the tool also writes the NVMe). For the reComputer
+  J401, Seeed's `recomputer-orin-j401` config needs a rebuilt DTB, see
+  [Flashing the board](docs/jetpack7.md#flashing-the-board-jetpack-7-firmware).
 - USB stick (16 GB+) for flashing
 - `talosctl` v1.14.7: https://github.com/siderolabs/talos/releases/tag/v1.14.7
 
@@ -202,7 +200,7 @@ Three DaemonSets in `nvidia-system`, two of them NVIDIA's own images:
    `/var/lib/nvidia-tegra-csvroot`. It unpacks six pinned debs of Jetson Linux 39.2.1 from NVIDIA's
    APT (`som` component, about 190 MB download, about 540 MB on disk, once per version). NVIDIA's
    CSV files come with them, and NVIDIA's `nv-load-gpu-libs.sh` writes `l4t.csv` as on JetPack.
-   The DaemonSet also opens the GPU device nodes for the containers and removes files of the old setup.
+   The DaemonSet also opens the GPU device nodes for the containers.
 2. `nvidia-container-toolkit` ([`container-toolkit.yaml`](manifests/gpu/container-toolkit.yaml)):
    NVIDIA's toolkit image v1.20.2, only used to install `nvidia-cdi-hook` to `/var/lib/nvidia/toolkit`.
    The hook needs the `glibc` extension. It is part of the image since `39.2.1-jp7-3`.
@@ -270,9 +268,6 @@ source scripts/common.sh
 ghcr.io/schwankner/custom-installer-jp7:v1.14.7-6.18.65-nvgpu39.2.1-jp7-3
 ```
 
-The last r36 (JetPack 6) installer stays at
-`ghcr.io/schwankner/custom-installer:v1.14.7-6.18.65-nvgpu5.13.0-drm-noshim`; it is not built any more.
-
 > **Talos ≥ 1.14:** `ghcr.io/siderolabs/installer` is no longer published — released installers
 > are served by the [Image Factory](https://factory.talos.dev), which cannot take a custom kernel.
 > The build therefore uses `ghcr.io/siderolabs/installer-base` as the installer base and lets the
@@ -298,7 +293,7 @@ The last r36 (JetPack 6) installer stays at
 ## Build details
 
 The nvgpu driver is built from NVIDIA's own r39.2.1 sources (package `nvidia-tegra-nvgpu-r39/`, CUDA 13).
-Status, differences to JetPack 6 and run history: [docs/jetpack7.md](docs/jetpack7.md).
+Status and run history: [docs/jetpack7.md](docs/jetpack7.md).
 
 ```bash
 # CI: a release (tag push / auto-tag) builds the image; "Build USB Image" builds it by hand
@@ -307,7 +302,7 @@ Status, differences to JetPack 6 and run history: [docs/jetpack7.md](docs/jetpac
 
 The installer is published as `custom-installer-jp7`. The build makes the nvgpu extension and a firmware extension (`scripts/build-r39-firmware.sh`, from the `nvidia-l4t-firmware` deb) and adds the siderolabs `glibc` extension (needed by NVIDIA's CDI hooks, see [docs/jetpack7.md](docs/jetpack7.md#the-clean-path-on-hardware-glibc-extension--toolkit-container-test-2026-12-04); `scripts/common.sh` takes its ref and digest for the current Talos version from Image Factory). The userspace libraries are downloaded on the node by the init container of `manifests/gpu/cdi-setup.yaml`, from the **`som`** component of NVIDIA's apt repository (`https://repo.download.nvidia.com/jetson/som`, dist `r39.2`; there is no `t234` component), version and SHA-256 pinned in the manifest. `scripts/check-r39-userspace.sh` (workflow "Check r39 userspace", also weekly) runs that very script and verifies the library closure.
 
-The board's QSPI can stay on r36.5 firmware or be flashed to Jetson Linux r39 firmware (NVIDIA's BSP; for the standard reComputer J401 Seeed's `recomputer-orin-j401` config, which for r39.2.2 needs a rebuilt DTB, see [Flashing the board](docs/jetpack7.md#flashing-the-board-jetpack-7-firmware); use `l4t_initrd_flash.sh --qspi-only`, otherwise the tool also writes the NVMe). Tested on an Orin NX 16 GB (reComputer J401) and an AGX Orin 64 GB devkit: CUDA 13 driver (`cuInit` ok), llama.cpp, Ollama and vLLM on the GPU, load tests without errors; details and the pitfalls I hit in [docs/jetpack7.md](docs/jetpack7.md).
+Tested on an Orin NX 16 GB (reComputer J401) and an AGX Orin 64 GB devkit: CUDA 13 driver (`cuInit` ok), llama.cpp, Ollama and vLLM on the GPU, load tests without errors; details and the pitfalls I hit in [docs/jetpack7.md](docs/jetpack7.md).
 
 ---
 
@@ -404,11 +399,11 @@ kubectl delete pods -n <namespace> --field-selector=status.phase=Failed
 
 ### AGX Orin: black screen and no network at boot
 
-Seen on an AGX Orin 64 GB devkit with UEFI 36.5.0 and a Dell 5K-wide ultrawide monitor on
+Seen on an AGX Orin 64 GB devkit with older UEFI firmware and a Dell 5K-wide ultrawide monitor on
 DisplayPort: about 6 s after UEFI starts, TrustZone logs `RAS Uncorrectable Error in IOB ... CBB
 Interface Error, ADDR = 0x...13800800` (the T234 display controller) and powers the CPU off. The board
 never reaches Talos, so there is no picture and no network. Without the monitor the board boots
-normally. I have not tested this monitor with the r39 UEFI (39.2.0) yet.
+normally. I have not tested this monitor with the r39.2.2 UEFI yet.
 
 To see why an AGX Orin devkit does not boot, use its micro-USB debug port (it shows up as
 `Tegra On-Platform Operator`, 0955:7045, with four `ttyACM` ports) from an x86-64 Linux host with the
@@ -421,6 +416,45 @@ sudo Linux_for_Tegra/tools/board_automation/boardctl -t topo reset      # or: re
 ```
 `console/CCPLEX0.txt` then holds MB2, UEFI and the kernel log, `console/TZ.txt` the TrustZone log. The
 `ttyACM` numbers change on every power cycle; `/dev/serial/by-id/` is stable.
+
+---
+
+## Benchmarks: Qwen4-35B-A3B
+
+Measured 2026-12-06 with this image, MAXN and NVIDIA's device plugin. Decode speed for 256 tokens, mean of three
+prompts; "4 parallel" is the total of four requests at once. All variants and the method are in
+[docs/jetpack7.md](docs/jetpack7.md).
+
+### AGX Orin 64 GB
+
+| Setup | 1 request | 4 parallel |
+|---|---|---|
+| **vLLM**, [AutoRound INT4](https://huggingface.co/ultimaterex/Qwen4-35B-A3B-W4A16-AutoRound), MTP 1 draft token, PLE table in GPU memory | **47.9 tok/s** | **123.9 tok/s** |
+| vLLM, AutoRound INT4, MTP 1 draft token, PLE table on disk | 46.1 tok/s | 118.7 tok/s |
+| vLLM, AutoRound INT4, no MTP | 36.9 tok/s | 102.1 tok/s |
+| vLLM, Merlin quant (dense layers bf16), MTP 1 draft token | 35.3 tok/s | 81.0 tok/s |
+| Ollama 0.40.21, `qwen4:latest` Q4_K_M (uses MTP by default), `OLLAMA_NUM_PARALLEL=4` | 34.0 tok/s | 60.4 tok/s |
+| Ollama 0.40.21, `qwen4:latest` Q4_K_M, `OLLAMA_NUM_PARALLEL=1` | 34.6 tok/s | 30.1 tok/s |
+
+What made vLLM fast: a quant with every Linear layer in INT4 (the Orin is limited by memory bandwidth)
+and MTP speculative decoding with one draft token (2 or 3 were slower). The first row is
+[`manifests/vllm/vllm-agx.yaml`](manifests/vllm/vllm-agx.yaml).
+
+### Orin NX 16 GB
+
+Only unsloth's 1- and 2-bit GGUFs fit, with the 11.5 GB engram (n-gram table) read from the NVMe on demand.
+vLLM's 4-bit weights alone are too big.
+
+| Setup | 1 request | 4 parallel |
+|---|---|---|
+| **llama.cpp**, [UD-IQ1_M](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), MTP 1 draft token | **22.2 tok/s** | **37.7 tok/s** |
+| llama.cpp, UD-IQ1_M, no MTP | 13.8 tok/s | 40.5 tok/s |
+| llama.cpp, UD-IQ2_XXS, MTP 1 draft token | 21.0 tok/s | out of memory |
+| llama.cpp, UD-IQ2_XXS, no MTP | 13.3 tok/s | 38.3 tok/s |
+| Ollama 0.40.21, UD-IQ1_M imported | out of memory (loads the engram into RAM) | |
+
+The NX's GPU is at 99 % load here, so the 1-bit and 2-bit quants are equally fast. The first row is
+[`manifests/llama/llama-nx.yaml`](manifests/llama/llama-nx.yaml).
 
 ---
 

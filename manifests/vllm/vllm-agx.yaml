@@ -1,11 +1,22 @@
 ---
-# AGX-only vLLM deployment (OpenAI-compatible API on NodePort 31435).
+# AGX-only vLLM deployment (OpenAI-compatible API on NodePort 31436).
 #
-# Official public Qwen model for AGX Orin:
-#   Qwen/Qwen3.6-35B-A3B-FP8
+# Model: Qwen4-35B-A3B, 4-bit AutoRound quant with every Linear layer in INT4
+#   ultimaterex/Qwen4-35B-A3B-W4A16-AutoRound (42 GB, MTP head included)
+#   tokenizer from Qwen/Qwen4-35B-A3B
 #
-# This exposes the same external port as the previous Ollama service, but the
-# API is OpenAI-compatible at /v1 (not Ollama's REST API).
+# Fastest setup measured on the AGX Orin 64 GB (2026-12-06, docs/jetpack7.md):
+#   - MTP speculative decoding with one draft token (2 or 3 were slower)
+#   - Qwen4's PLE (n-gram) table in GPU memory (cpu_offload=false). On the Orin
+#     host and GPU memory are the same RAM; this is about 4 % faster than
+#     disk_offload but uses 19 GB more RAM. If memory gets tight, use
+#     '--engram-config={"disk_offload": true}' and drop
+#     --gpu-memory-utilization to 0.70.
+#
+# The upstream image is built for SBSA; it runs on the Orin through NVIDIA's
+# device plugin (CDI), no own LD_LIBRARY_PATH or /etc/nv_tegra_release needed.
+# Ollama (ollama-agx.yaml) uses NodePort 31435 and must be scaled to 0 while
+# this runs: both need most of the 64 GB.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -13,33 +24,6 @@ metadata:
   labels:
     pod-security.kubernetes.io/enforce: privileged
     pod-security.kubernetes.io/enforce-version: latest
----
-apiVersion: v1
-kind: PersistentVolume
-metadata:
-  name: vllm-agx-models-pv
-spec:
-  capacity:
-    storage: 120Gi
-  accessModes:
-    - ReadWriteOnce
-  persistentVolumeReclaimPolicy: Retain
-  hostPath:
-    path: /var/lib/vllm-models-agx
-    type: DirectoryOrCreate
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: vllm-agx-models
-  namespace: vllm-agx
-spec:
-  accessModes:
-    - ReadWriteOnce
-  resources:
-    requests:
-      storage: 120Gi
-  volumeName: vllm-agx-models-pv
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -64,46 +48,67 @@ spec:
         - operator: Exists
       containers:
         - name: vllm
-          image: ghcr.io/nvidia-ai-iot/vllm:latest-jetson-orin
-          imagePullPolicy: Always
-          command:
-            - sh
-            - -lc
-            - |
-              exec vllm serve Qwen/Qwen3.6-35B-A3B-FP8 \
-                --served-model-name qwen3.6:35b \
-                --host 0.0.0.0 \
-                --port 8000 \
-                --gpu-memory-utilization 0.8 \
-                --enable-prefix-caching \
-                --reasoning-parser qwen3 \
-                --enable-auto-tool-choice \
-                --tool-call-parser qwen3_coder \
-                --max-model-len 4096
+          image: docker.io/vllm/vllm-openai:qwen4-arm64-cu132
+          imagePullPolicy: IfNotPresent
+          command: ["vllm", "serve"]
+          args:
+            - ultimaterex/Qwen4-35B-A3B-W4A16-AutoRound
+            - --served-model-name=qwen4
+            - --tokenizer=Qwen/Qwen4-35B-A3B
+            - --trust-remote-code
+            - --host=0.0.0.0
+            - --port=8000
+            - --gpu-memory-utilization=0.85
+            - --max-num-seqs=16
+            - --max-model-len=8192
+            - --enable-prefix-caching
+            - --reasoning-parser=qwen4
+            - --enable-auto-tool-choice
+            - --tool-call-parser=qwen4
+            - '--engram-config={"cpu_offload": false}'
+            - '--speculative-config={"method":"mtp","num_speculative_tokens":1}'
+            - '--limit-mm-per-prompt={"image":0,"video":0}'
           ports:
             - containerPort: 8000
           env:
             - name: HF_HOME
               value: /models/huggingface
-            - name: TRANSFORMERS_CACHE
-              value: /models/huggingface
-            - name: HUGGING_FACE_HUB_CACHE
-              value: /models/huggingface
-            - name: VLLM_ATTENTION_BACKEND
-              value: FLASHINFER
+            # Plain HTTP downloads; the Xet client stayed at about 1.3 MB/s.
+            - name: HF_HUB_DISABLE_XET
+              value: "1"
+          readinessProbe:
+            httpGet:
+              path: /v1/models
+              port: 8000
+            periodSeconds: 10
+            failureThreshold: 3
+          startupProbe:
+            httpGet:
+              path: /v1/models
+              port: 8000
+            periodSeconds: 10
+            # Start takes about 6.5 minutes (weights, profiling, CUDA graphs).
+            failureThreshold: 120
           resources:
             requests:
               memory: 8Gi
             limits:
-              memory: 56Gi
+              memory: 58Gi
               nvidia.com/gpu: "1"
           volumeMounts:
             - name: models
               mountPath: /models
+            - name: shm
+              mountPath: /dev/shm
       volumes:
         - name: models
-          persistentVolumeClaim:
-            claimName: vllm-agx-models
+          hostPath:
+            path: /var/lib/vllm-models-agx
+            type: DirectoryOrCreate
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 4Gi
 ---
 apiVersion: v1
 kind: Service
@@ -118,4 +123,4 @@ spec:
     - name: http
       port: 8000
       targetPort: 8000
-      nodePort: 31435
+      nodePort: 31436

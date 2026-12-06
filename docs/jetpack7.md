@@ -511,6 +511,110 @@ toolkit, Ollama 0.20.5 with the `cdi.k8s.io` annotation. This is the setup of us
 Ollama 0.20.5 on the NX, `ollama run --verbose`, three runs each, 100 % on the GPU (`driver=13.2`):
 `qwen2.5:0.5b` 65.4–65.8 tok/s, `qwen3:4b` 16.4 tok/s. That matches the table below (66.0 and 16.6).
 
+#### Making vLLM faster: MTP and a fully quantized model (test 2026-12-06)
+
+Same AGX, same image. The 12-04 comparison was not fair: Ollama 0.40.21 already uses Qwen4's MTP head for
+speculative decoding (`adding speculative implementation 'draft-mtp'` in its log), vLLM ran without it. That is
+also why Ollama's speed depends on the prompt and vLLM's does not.
+
+Benchmark: OpenAI API, streaming, 256 tokens, `temperature` 0, thinking off. Three prompts (a CPU cache
+explanation, a lighthouse story, a bicycle essay), 3 runs each (5 for the last two AutoRound rows), mean of the
+decode speed. "4 parallel" is four different requests at the same time, tokens per second in total. Only one
+of Ollama and vLLM ran at a time.
+
+| Setup | 1 request | 4 parallel |
+|---|---|---|
+| Ollama, `qwen4:latest` Q4_K_M, MTP (default), `NUM_PARALLEL=1` | 34.6 tok/s (40.0 / 31.1 / 32.8) | 30.1 tok/s |
+| Ollama, same, `NUM_PARALLEL=4`, context 8192 | 34.0 tok/s | 60.4 tok/s |
+| vLLM, Merlin W4A16, `disk_offload` (12-04 setup) | 26.7 tok/s | 80.3 tok/s |
+| vLLM, Merlin, MTP 1 | 35.3 tok/s | 81.0 tok/s |
+| vLLM, Merlin, MTP 2 | 34.7 tok/s | 81.0 tok/s |
+| vLLM, Merlin, MTP 3 | 29.6 tok/s | 74.0 tok/s |
+| vLLM, Merlin, PLE table in GPU memory | 26.9 tok/s | 82.1 tok/s |
+| vLLM, Merlin, PLE table in GPU memory, MTP 1 | 34.9 tok/s | 85.8 tok/s |
+| vLLM, LowLatency GPTQ INT4, MTP 1 | 42.3 tok/s (one run at 13, see below) | 97.3 tok/s |
+| vLLM, AutoRound W4A16 | 36.9 tok/s | 102.1 tok/s |
+| vLLM, AutoRound, MTP 1 | 46.1 tok/s | 118.7 tok/s |
+| **vLLM, AutoRound, PLE table in GPU memory, MTP 1** | **47.9 tok/s** | **123.9 tok/s** |
+
+What I found:
+
+- **MTP:** `--speculative-config={"method":"mtp","num_speculative_tokens":1}` uses the MTP weights in the
+  checkpoint. About 64 % of the draft tokens are accepted, +32 % for one request. With 2 or 3 draft tokens vLLM
+  runs the same MTP layer several times, the acceptance of the second and third token drops to 20–35 % and
+  10 %, and it gets slower again. `index_share_for_mtp_iteration`, `VLLM_USE_RUST_FRONTEND=1` and
+  `VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=128` (from the AutoRound launch script) changed nothing measurable.
+- **The model is the biggest lever.** Merlin only quantizes the routed experts. Its kernel table shows 465
+  linear layers in bf16: the Gated DeltaNet projections, attention, shared experts. On the Orin decode is
+  limited by memory bandwidth, so every token reads all of these in 16 bit. Ollama's Q4_K_M has them in about
+  4 bit. `ultimaterex/Qwen4-35B-A3B-W4A16-AutoRound` (42 GB) quantizes every Linear layer to INT4. Without MTP
+  this alone gives 36.9 instead of 26.7 tok/s (+38 %). `Twu31/Qwen4-35B-A3B-INT4-W4A16-LowLatency` (43 GB)
+  also quantizes the dense layers and was as fast for one request, but slower with four.
+- **PLE table:** `disk_offload` reads each step's rows of the n-gram table from the checkpoint on the NVMe. I
+  expected this to be slow, but the rows come from the page cache. `--engram-config={"cpu_offload": false}`
+  keeps the table in GPU memory instead (`Qwen4ExpPLEDeviceEmbedding`). It needs 19 GB more memory
+  (weights 38.8 instead of 19.7 GiB, `--gpu-memory-utilization=0.85`, 8.5 GiB KV cache left) and is only 1–4 %
+  faster. Right after downloading two other models, one request each in the first AutoRound and the LowLatency
+  test (both `disk_offload`) dropped to 13 tok/s; probably the rows were not in the page cache any more. A
+  second AutoRound run with `disk_offload` (the 46.1 in the table) had no such drop. With the table in GPU
+  memory this cannot happen.
+- The MoE experts already run on Marlin (`MarlinExperts [w=int4]`); there is nothing to switch there.
+
+Result: vLLM is faster now, also for one request. For one request it is 47.9 against 34.6 tok/s (+38 %), for
+four requests at the same time 123.9 against 60.4 tok/s (twice as fast). Time to first token 0.12 s.
+`manifests/vllm/vllm-agx.yaml` now has this setup (NodePort 31436). `scripts/deploy-vllm-agx.sh` scales
+Ollama to 0 instead of deleting its namespace, because both need most of the 64 GB.
+
+#### Qwen4 on the Orin NX 16 GB (test 2026-12-06)
+
+Qwen4 only exists as the 35B-A3B MoE (plus the FP8 version). The 4-bit builds need 36–42 GB, the NX has
+15.4 GB for CPU and GPU together. unsloth's GGUFs (`unsloth/Qwen4-35B-A3B-GGUF`) split every quant into a model
+shard and the engram shard (Qwen4's 20B n-gram embedding table, 11.5 GB, IQ4_NL). The engram shard is the same
+file in every quant (same sha256), so I downloaded it once and hard-linked it. Model shards: UD-IQ1_S 9.8 GB,
+UD-IQ1_M 10.8 GB, UD-IQ2_XXS 11.9 GB, UD-IQ2_XS 13.0 GB, UD-IQ2_M 15.1 GB.
+
+Setup: NX on the r39 image (Talos v1.14.7, `39.2.1-jp7-3`), MAXN (GPU at 918 MHz), NVIDIA's device plugin.
+llama.cpp's own image `ghcr.io/ggml-org/llama.cpp:server-cuda13` (arm64, build 13024, commit 2ed8d0971) found
+the GPU without changes. Its CUDA archs are 75–121 without 87; the sm_86 code runs on the Orin's sm_87. The
+engram stays on the NVMe: `--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU` reads its rows on
+demand. All 42 layers are on the GPU. Same benchmark as on the AGX, 4 server slots, context 8192.
+
+| Setup | 1 request | 4 parallel | Peak memory |
+|---|---|---|---|
+| llama.cpp, UD-IQ2_XXS | 13.3 tok/s | 38.3 tok/s | |
+| llama.cpp, UD-IQ2_XXS, MTP 1 | 21.0 tok/s | out of memory | 13.7 GB |
+| llama.cpp, UD-IQ2_XXS, MTP 1, 2 slots | 21.7 tok/s | 20.0 tok/s | 12.2 GB |
+| llama.cpp, UD-IQ1_M | 13.8 tok/s | 40.5 tok/s | |
+| **llama.cpp, UD-IQ1_M, MTP 1** | **22.2 tok/s** | **37.7 tok/s** | 11.6 GB |
+| llama.cpp, UD-IQ1_M, MTP 2 | 20.8 tok/s | 33.9 tok/s | 11.7 GB |
+| llama.cpp, UD-IQ2_XS | does not fit | | |
+| Ollama 0.40.21, UD-IQ1_M imported | does not fit | | |
+
+What I found:
+
+- **The NX is compute bound here.** During decoding the GPU load is 98.8 % at 918 MHz. IQ1_M and IQ2_XXS are
+  equally fast, so reading the weights is not the limit; the IQ dequantization and the Gated DeltaNet layers
+  are. The engram reads from the NVMe do not slow it down either.
+- **MTP:** the MTP head is in every unsloth GGUF. `--spec-type draft-mtp --spec-draft-n-max 1` gives +60 % for one
+  request; 60–72 % of the draft tokens are accepted. With 2 draft tokens it is slower (acceptance 37–42 %). With
+  four requests at once MTP does not help: the GPU is already busy.
+- **Memory:** on the Orin the GPU memory (nvmap) counts towards the container's memory cgroup, as kernel memory.
+  llama-server's prompt cache in RAM (`--cache-ram`, default 8192 MiB) killed the first four-request run; with
+  `--cache-ram 0` it is fine. IQ2_XXS with MTP and four slots still runs the node out of memory (`SystemOOM`,
+  it also killed other pods), smaller `-ub` did not help. IQ2_XS does not even load with 13 GB.
+- **Ollama 0.40.21** imports the split GGUF (`FROM .../Qwen4-35B-A3B-UD-IQ1_M-*.gguf`), but loads the engram into
+  RAM (`load_mode = dio`, `CPU model buffer size = 10986.57 MiB`) and is OOM-killed. `use_mmap` does not change
+  that, and Ollama has no option like `--lazy-mode`. Its library only has the 36 GB and larger tags.
+- **vLLM** does not fit: even its 4-bit model weights are larger than the NX's memory.
+- **Quality:** unsloth's own numbers give UD-IQ2_XXS 93.6 % and UD-IQ1_S 89.6 % of the BF16 accuracy; 1-bit
+  quants are worse on long context. A quick check with IQ1_M gave correct answers (17×23=391, Canberra, a
+  correct sentence about Talos Linux).
+
+Result: Qwen4 runs on the NX with llama.cpp at 22.2 tok/s for one request and 37.7 tok/s for four, about half of
+the AGX. `manifests/llama/llama-nx.yaml` has the IQ1_M + MTP 1 setup (NodePort 31437); `scripts/deploy-llama-nx.sh`
+scales the NX's Ollama to 0, because both do not fit at the same time. One pitfall in the manifest: llama-server
+turns `_` into `-` in `--flag=value` arguments, so every flag and value is its own list item.
+
 ## Flashing the board (JetPack 7 firmware)
 
 The device tree comes from the board's SPI flash, not from the Talos image, so the QSPI firmware has to be
