@@ -511,6 +511,60 @@ toolkit, Ollama 0.20.5 with the `cdi.k8s.io` annotation. This is the setup of us
 Ollama 0.20.5 on the NX, `ollama run --verbose`, three runs each, 100 % on the GPU (`driver=13.2`):
 `qwen2.5:0.5b` 65.4–65.8 tok/s, `qwen3:4b` 16.4 tok/s. That matches the table below (66.0 and 16.6).
 
+#### Making vLLM faster: MTP and a fully quantized model (test 2026-12-06)
+
+Same AGX, same image. The 12-04 comparison was not fair: Ollama 0.40.21 already uses Qwen4's MTP head for
+speculative decoding (`adding speculative implementation 'draft-mtp'` in its log), vLLM ran without it. That is
+also why Ollama's speed depends on the prompt and vLLM's does not.
+
+Benchmark: OpenAI API, streaming, 256 tokens, `temperature` 0, thinking off. Three prompts (a CPU cache
+explanation, a lighthouse story, a bicycle essay), 3 runs each (5 for the last two AutoRound rows), mean of the
+decode speed. "4 parallel" is four different requests at the same time, tokens per second in total. Only one
+of Ollama and vLLM ran at a time.
+
+| Setup | 1 request | 4 parallel |
+|---|---|---|
+| Ollama, `qwen4:latest` Q4_K_M, MTP (default), `NUM_PARALLEL=1` | 34.6 tok/s (40.0 / 31.1 / 32.8) | 30.1 tok/s |
+| Ollama, same, `NUM_PARALLEL=4`, context 8192 | 34.0 tok/s | 60.4 tok/s |
+| vLLM, Merlin W4A16, `disk_offload` (12-04 setup) | 26.7 tok/s | 80.3 tok/s |
+| vLLM, Merlin, MTP 1 | 35.3 tok/s | 81.0 tok/s |
+| vLLM, Merlin, MTP 2 | 34.7 tok/s | 81.0 tok/s |
+| vLLM, Merlin, MTP 3 | 29.6 tok/s | 74.0 tok/s |
+| vLLM, Merlin, PLE table in GPU memory | 26.9 tok/s | 82.1 tok/s |
+| vLLM, Merlin, PLE table in GPU memory, MTP 1 | 34.9 tok/s | 85.8 tok/s |
+| vLLM, LowLatency GPTQ INT4, MTP 1 | 42.3 tok/s (one run at 13, see below) | 97.3 tok/s |
+| vLLM, AutoRound W4A16 | 36.9 tok/s | 102.1 tok/s |
+| vLLM, AutoRound, MTP 1 | 46.1 tok/s | 118.7 tok/s |
+| **vLLM, AutoRound, PLE table in GPU memory, MTP 1** | **47.9 tok/s** | **123.9 tok/s** |
+
+What I found:
+
+- **MTP:** `--speculative-config={"method":"mtp","num_speculative_tokens":1}` uses the MTP weights in the
+  checkpoint. About 64 % of the draft tokens are accepted, +32 % for one request. With 2 or 3 draft tokens vLLM
+  runs the same MTP layer several times, the acceptance of the second and third token drops to 20–35 % and
+  10 %, and it gets slower again. `index_share_for_mtp_iteration`, `VLLM_USE_RUST_FRONTEND=1` and
+  `VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=128` (from the AutoRound launch script) changed nothing measurable.
+- **The model is the biggest lever.** Merlin only quantizes the routed experts. Its kernel table shows 465
+  linear layers in bf16: the Gated DeltaNet projections, attention, shared experts. On the Orin decode is
+  limited by memory bandwidth, so every token reads all of these in 16 bit. Ollama's Q4_K_M has them in about
+  4 bit. `ultimaterex/Qwen4-35B-A3B-W4A16-AutoRound` (42 GB) quantizes every Linear layer to INT4. Without MTP
+  this alone gives 36.9 instead of 26.7 tok/s (+38 %). `Twu31/Qwen4-35B-A3B-INT4-W4A16-LowLatency` (43 GB)
+  also quantizes the dense layers and was as fast for one request, but slower with four.
+- **PLE table:** `disk_offload` reads each step's rows of the n-gram table from the checkpoint on the NVMe. I
+  expected this to be slow, but the rows come from the page cache. `--engram-config={"cpu_offload": false}`
+  keeps the table in GPU memory instead (`Qwen4ExpPLEDeviceEmbedding`). It needs 19 GB more memory
+  (weights 38.8 instead of 19.7 GiB, `--gpu-memory-utilization=0.85`, 8.5 GiB KV cache left) and is only 1–4 %
+  faster. Right after downloading two other models, one request each in the first AutoRound and the LowLatency
+  test (both `disk_offload`) dropped to 13 tok/s; probably the rows were not in the page cache any more. A
+  second AutoRound run with `disk_offload` (the 46.1 in the table) had no such drop. With the table in GPU
+  memory this cannot happen.
+- The MoE experts already run on Marlin (`MarlinExperts [w=int4]`); there is nothing to switch there.
+
+Result: vLLM is faster now, also for one request. For one request it is 47.9 against 34.6 tok/s (+38 %), for
+four requests at the same time 123.9 against 60.4 tok/s (twice as fast). Time to first token 0.12 s.
+`manifests/vllm/vllm-agx.yaml` now has this setup (NodePort 31436). `scripts/deploy-vllm-agx.sh` scales
+Ollama to 0 instead of deleting its namespace, because both need most of the 64 GB.
+
 ## Flashing the board (JetPack 7 firmware)
 
 The device tree comes from the board's SPI flash, not from the Talos image, so the QSPI firmware has to be

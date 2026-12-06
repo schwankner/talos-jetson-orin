@@ -21,6 +21,24 @@ GPU inference performance on the Orin NX vs. native JetPack 6.2:
 
 All layers on GPU (`cuda_jetpack6`, SM 8.7), 15.3 GiB VRAM available, MAXN power mode.
 
+Qwen4-35B-A3B on the **AGX Orin 64 GB** (r39 image, MAXN, NVIDIA's device plugin), measured 2026-12-06.
+Decode speed for 256 tokens, mean of three prompts; "4 parallel" is the total of four requests at once:
+
+| Setup | 1 request | 4 parallel |
+|---|---|---|
+| **vLLM**, [AutoRound INT4](https://huggingface.co/ultimaterex/Qwen4-35B-A3B-W4A16-AutoRound), MTP 1 draft token, PLE table in GPU memory | **47.9 tok/s** | **123.9 tok/s** |
+| vLLM, AutoRound INT4, MTP 1 draft token, PLE table on disk | 46.1 tok/s | 118.7 tok/s |
+| vLLM, AutoRound INT4, no MTP | 36.9 tok/s | 102.1 tok/s |
+| vLLM, Merlin quant (dense layers bf16), MTP 1 draft token | 35.3 tok/s | 81.0 tok/s |
+| Ollama 0.40.21, `qwen4:latest` Q4_K_M (uses MTP by default), `OLLAMA_NUM_PARALLEL=4` | 34.0 tok/s | 60.4 tok/s |
+| Ollama 0.40.21, `qwen4:latest` Q4_K_M, `OLLAMA_NUM_PARALLEL=1` | 34.6 tok/s | 30.1 tok/s |
+
+What made vLLM fast: a quant with every Linear layer in INT4 (the Orin is limited by memory bandwidth)
+and MTP speculative decoding with one draft token (2 or 3 were slower). The first row is
+[`manifests/vllm/vllm-agx.yaml`](manifests/vllm/vllm-agx.yaml) (deploy with
+`scripts/deploy-vllm-agx.sh`). All variants and the method:
+[Making vLLM faster](docs/jetpack7.md#making-vllm-faster-mtp-and-a-fully-quantized-model-test-2026-12-06).
+
 ---
 
 ## How it works
