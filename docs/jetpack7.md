@@ -565,6 +565,56 @@ four requests at the same time 123.9 against 60.4 tok/s (twice as fast). Time to
 `manifests/vllm/vllm-agx.yaml` now has this setup (NodePort 31436). `scripts/deploy-vllm-agx.sh` scales
 Ollama to 0 instead of deleting its namespace, because both need most of the 64 GB.
 
+#### Qwen4 on the Orin NX 16 GB (test 2026-12-06)
+
+Qwen4 only exists as the 35B-A3B MoE (plus the FP8 version). The 4-bit builds need 36–42 GB, the NX has
+15.4 GB for CPU and GPU together. unsloth's GGUFs (`unsloth/Qwen4-35B-A3B-GGUF`) split every quant into a model
+shard and the engram shard (Qwen4's 20B n-gram embedding table, 11.5 GB, IQ4_NL). The engram shard is the same
+file in every quant (same sha256), so I downloaded it once and hard-linked it. Model shards: UD-IQ1_S 9.8 GB,
+UD-IQ1_M 10.8 GB, UD-IQ2_XXS 11.9 GB, UD-IQ2_XS 13.0 GB, UD-IQ2_M 15.1 GB.
+
+Setup: NX on the r39 image (Talos v1.14.7, `39.2.1-jp7-3`), MAXN (GPU at 918 MHz), NVIDIA's device plugin.
+llama.cpp's own image `ghcr.io/ggml-org/llama.cpp:server-cuda13` (arm64, build 13024, commit 2ed8d0971) found
+the GPU without changes. Its CUDA archs are 75–121 without 87; the sm_86 code runs on the Orin's sm_87. The
+engram stays on the NVMe: `--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU` reads its rows on
+demand. All 42 layers are on the GPU. Same benchmark as on the AGX, 4 server slots, context 8192.
+
+| Setup | 1 request | 4 parallel | Peak memory |
+|---|---|---|---|
+| llama.cpp, UD-IQ2_XXS | 13.3 tok/s | 38.3 tok/s | |
+| llama.cpp, UD-IQ2_XXS, MTP 1 | 21.0 tok/s | out of memory | 13.7 GB |
+| llama.cpp, UD-IQ2_XXS, MTP 1, 2 slots | 21.7 tok/s | 20.0 tok/s | 12.2 GB |
+| llama.cpp, UD-IQ1_M | 13.8 tok/s | 40.5 tok/s | |
+| **llama.cpp, UD-IQ1_M, MTP 1** | **22.2 tok/s** | **37.7 tok/s** | 11.6 GB |
+| llama.cpp, UD-IQ1_M, MTP 2 | 20.8 tok/s | 33.9 tok/s | 11.7 GB |
+| llama.cpp, UD-IQ2_XS | does not fit | | |
+| Ollama 0.40.21, UD-IQ1_M imported | does not fit | | |
+
+What I found:
+
+- **The NX is compute bound here.** During decoding the GPU load is 98.8 % at 918 MHz. IQ1_M and IQ2_XXS are
+  equally fast, so reading the weights is not the limit; the IQ dequantization and the Gated DeltaNet layers
+  are. The engram reads from the NVMe do not slow it down either.
+- **MTP:** the MTP head is in every unsloth GGUF. `--spec-type draft-mtp --spec-draft-n-max 1` gives +60 % for one
+  request; 60–72 % of the draft tokens are accepted. With 2 draft tokens it is slower (acceptance 37–42 %). With
+  four requests at once MTP does not help: the GPU is already busy.
+- **Memory:** on the Orin the GPU memory (nvmap) counts towards the container's memory cgroup, as kernel memory.
+  llama-server's prompt cache in RAM (`--cache-ram`, default 8192 MiB) killed the first four-request run; with
+  `--cache-ram 0` it is fine. IQ2_XXS with MTP and four slots still runs the node out of memory (`SystemOOM`,
+  it also killed other pods), smaller `-ub` did not help. IQ2_XS does not even load with 13 GB.
+- **Ollama 0.40.21** imports the split GGUF (`FROM .../Qwen4-35B-A3B-UD-IQ1_M-*.gguf`), but loads the engram into
+  RAM (`load_mode = dio`, `CPU model buffer size = 10986.57 MiB`) and is OOM-killed. `use_mmap` does not change
+  that, and Ollama has no option like `--lazy-mode`. Its library only has the 36 GB and larger tags.
+- **vLLM** does not fit: even its 4-bit model weights are larger than the NX's memory.
+- **Quality:** unsloth's own numbers give UD-IQ2_XXS 93.6 % and UD-IQ1_S 89.6 % of the BF16 accuracy; 1-bit
+  quants are worse on long context. A quick check with IQ1_M gave correct answers (17×23=391, Canberra, a
+  correct sentence about Talos Linux).
+
+Result: Qwen4 runs on the NX with llama.cpp at 22.2 tok/s for one request and 37.7 tok/s for four, about half of
+the AGX. `manifests/llama/llama-nx.yaml` has the IQ1_M + MTP 1 setup (NodePort 31437); `scripts/deploy-llama-nx.sh`
+scales the NX's Ollama to 0, because both do not fit at the same time. One pitfall in the manifest: llama-server
+turns `_` into `-` in `--flag=value` arguments, so every flag and value is its own list item.
+
 ## Flashing the board (JetPack 7 firmware)
 
 The device tree comes from the board's SPI flash, not from the Talos image, so the QSPI firmware has to be
