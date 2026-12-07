@@ -9,6 +9,9 @@
 #     NVIDIA's hooks. The hooks come from container-toolkit.yaml (/var/lib/nvidia/toolkit).
 #   - NVML (libnvidia-ml from the driver root) is used for device info; LD_LIBRARY_PATH points the
 #     plugin there.
+#   - On the first rollout (and when cdi-setup.yaml moves to a new release) the plugin can start before
+#     cdi-setup has downloaded the driver root. It fails the NVML check and recovers once the download
+#     is done. GPU pods that start in this window fail with UnexpectedAdmissionError and are replaced.
 #
 # GPU workloads only request the resource; no CDI annotation, hostPath or LD_LIBRARY_PATH needed:
 #   resources:

@@ -511,6 +511,22 @@ toolkit, Ollama 0.20.5 with the `cdi.k8s.io` annotation. This is the setup of us
 Ollama 0.20.5 on the NX, `ollama run --verbose`, three runs each, 100 % on the GPU (`driver=13.2`):
 `qwen2.5:0.5b` 65.4–65.8 tok/s, `qwen3:4b` 16.4 tok/s. That matches the table below (66.0 and 16.6).
 
+**Orin Nano Super 8 GB (user report, 2026-12-07).** I do not have this board. A user tested `jp7-3` with NVIDIA's
+plugin and 2 replicas on it (issue #95):
+
+- Two llama.cpp pods (embedding and reranking) ran at the same time. A third GPU pod stayed `Pending`.
+- 150 requests per service at the same time: embedding 256 ms median, 302 ms p95; reranking 333 ms median,
+  503 ms p95.
+- Lowest `MemAvailable` 1,247 MiB, no OOM kills, no restarts.
+- After a reboot the three GPU DaemonSets and both services came back without help, again with 2 GPU allocations.
+
+The user found one more case. On the **first** rollout the device plugin started before `cdi-setup` had downloaded
+the driver root. NVML was not there yet, so the plugin failed its check, and GPU pods failed with
+`UnexpectedAdmissionError`. When the download was done, the plugin recovered and registered the GPU. This only
+happens when the driver root is new: on the first install and when `cdi-setup.yaml` moves to a new Jetson Linux
+release. After a reboot the driver root is already on the disk. I did not add a wait to the plugin DaemonSet,
+because it recovers by itself and Deployments replace the failed pods.
+
 #### Making vLLM faster: MTP and a fully quantized model (test 2026-12-06)
 
 Same AGX, same image. The 12-04 comparison was not fair: Ollama 0.40.21 already uses Qwen4's MTP head for

@@ -391,8 +391,13 @@ cause them:
 The GPU DaemonSets (`device-plugin`, `container-toolkit`, `cdi-setup`, `power-mode`) use `hostNetwork`
 and no service account token, so they do not wait for the CNI or the API server after a boot. Still, on
 an AGX Orin the kubelet admitted the GPU pods about 25 s before the node pods started; the ReplicaSet
-created 23 pods until one was admitted, about 30 s in all (docs/jetpack7.md). The failed pods are
-harmless; to remove them:
+created 23 pods until one was admitted, about 30 s in all (docs/jetpack7.md).
+
+The same error can show up once on the **first** rollout of the GPU manifests, and after `cdi-setup.yaml`
+moves to a new Jetson Linux release. `cdi-setup` first has to download the driver root. Until it is done,
+the device plugin cannot load NVML and does not register the GPU. Then it recovers by itself.
+
+The failed pods are harmless; to remove them:
 ```bash
 kubectl delete pods -n <namespace> --field-selector=status.phase=Failed
 ```
