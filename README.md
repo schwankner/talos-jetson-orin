@@ -1,8 +1,8 @@
 # Talos Linux on NVIDIA Jetson Orin — GPU Compute / CUDA
 
-[![Talos](https://img.shields.io/badge/Talos-v1.14.7-blue)](https://github.com/siderolabs/talos/releases/tag/v1.14.7)
+[![Talos](https://img.shields.io/badge/Talos-v1.14.8-blue)](https://github.com/siderolabs/talos/releases/tag/v1.14.8)
 [![Kubernetes](https://img.shields.io/badge/Kubernetes-v1.37.1-blue)](https://kubernetes.io/)
-[![Kernel](https://img.shields.io/badge/kernel-6.18.65--talos-orange)](https://github.com/siderolabs/pkgs)
+[![Kernel](https://img.shields.io/badge/kernel-6.18.67--talos-orange)](https://github.com/siderolabs/pkgs)
 [![nvgpu](https://img.shields.io/badge/nvgpu-39.2.1--jp7-green)](https://gitlab.com/nvidia/nv-tegra/tegra/kernel-src/linux-nvgpu)
 [![License: MPL 2.0](https://img.shields.io/badge/License-MPL_2.0-brightgreen.svg)](LICENSE)
 [![Build](https://github.com/schwankner/talos-jetson-orin/actions/workflows/release.yaml/badge.svg)](https://github.com/schwankner/talos-jetson-orin/actions/workflows/release.yaml)
@@ -80,7 +80,7 @@ builds the GPU modules from NVIDIA's own `jetson_39.2.1` sources for the Talos k
   J401, Seeed's `recomputer-orin-j401` config needs a rebuilt DTB, see
   [Flashing the board](docs/jetpack7.md#flashing-the-board-jetpack-7-firmware).
 - USB stick (16 GB+) for flashing
-- `talosctl` v1.14.7: https://github.com/siderolabs/talos/releases/tag/v1.14.7
+- `talosctl` v1.14.8: https://github.com/siderolabs/talos/releases/tag/v1.14.8
 
 > **Xavier, TX2, classic Nano**: different GPU architecture — not supported.
 
@@ -265,7 +265,7 @@ source scripts/common.sh
 
 **Custom installer image** (for `talosctl upgrade`):
 ```
-ghcr.io/schwankner/custom-installer-jp7:v1.14.7-6.18.65-nvgpu39.2.1-jp7-3
+ghcr.io/schwankner/custom-installer-jp7:v1.14.8-6.18.67-nvgpu39.2.1-jp7-3
 ```
 
 > **Talos ≥ 1.14:** `ghcr.io/siderolabs/installer` is no longer published — released installers
@@ -310,9 +310,9 @@ Tested on an Orin NX 16 GB (reComputer J401) and an AGX Orin 64 GB devkit: CUDA 
 
 | Component | Version |
 |---|---|
-| Talos Linux | v1.14.7 |
+| Talos Linux | v1.14.8 |
 | Kubernetes | v1.37.1 |
-| Linux kernel | 6.18.65-talos |
+| Linux kernel | 6.18.67-talos |
 | nvidia-tegra-nvgpu extension | 39.2.1-jp7-3 |
 | JetPack libs (userspace) | r39.2.1 |
 | Ollama | 0.20.5 |
@@ -374,7 +374,7 @@ This was the root cause before the DRM fix was applied. With the current extensi
 not occur. Verify the correct extension is loaded:
 ```bash
 talosctl get extensions --nodes <jetson-ip> | grep nvgpu
-# Expected: nvidia-tegra-nvgpu  39.2.1-jp7-3-6.18.65-talos
+# Expected: nvidia-tegra-nvgpu  39.2.1-jp7-3-6.18.67-talos
 ```
 
 ### Failed GPU pods after a reboot (`UnexpectedAdmissionError`, `NodeShutdown`)
